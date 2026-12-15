@@ -1,6 +1,5 @@
 package com.commitwise.idea.ui
 
-import com.commitwise.idea.infra.git.RepoLocator
 import com.commitwise.idea.services.CommitHistoryService
 import com.commitwise.idea.services.HistoryEntry
 import com.intellij.openapi.project.Project
@@ -83,9 +82,10 @@ class HistoryDialog(private val project: Project) : DialogWrapper(project) {
             addActionListener {
                 val v = list.selectedValue ?: return@addActionListener
                 CommitMessageBridge.copyToClipboard(v.message)
-                Notify.info(project, "已复制到剪贴板。")
+                text = "已复制"
             }
         }
+        list.addListSelectionListener { copy.text = "复制" }
         val remove = JButton("删除该条").apply {
             addActionListener {
                 val idx = list.selectedIndex
@@ -135,40 +135,6 @@ object HistoryFlow {
         val dialog = HistoryDialog(project)
         if (!dialog.showAndGet()) return
         val entry = dialog.picked ?: return
-        val repo = RepoLocator.pick(project)
-        if (repo == null) {
-            Notify.warn(project, "没有找到 Git 仓库。")
-            return
-        }
-        val outcome = CommitMessageBridge.write(project, repo, entry.message)
-        StatusHolder.succeeded(if (outcome == WriteOutcome.INPUT_BOX) "已写入输入框" else "已复制")
-        if (outcome == WriteOutcome.INPUT_BOX) {
-            Notify.infoWith(project, "已写回历史提交信息", "恢复原草稿" to {
-                CommitMessageBridge.restore(project, repo)
-                Notify.info(project, "已恢复原草稿。")
-            })
-        } else {
-            Notify.info(project, "提交窗口未打开，提交信息已复制到剪贴板。")
-        }
-    }
-}
-
-object RestoreDraftFlow {
-    fun run(project: Project) {
-        if (!CommitMessageBridge.hasBackup()) {
-            Notify.warn(project, "没有可恢复的草稿（只有生成过提交信息才会有备份）。")
-            return
-        }
-        val repo = RepoLocator.pick(project)
-        if (repo == null) {
-            Notify.warn(project, "没有找到 Git 仓库。")
-            return
-        }
-        val root = CommitMessageBridge.restore(project, repo)
-        if (root == null) {
-            Notify.warn(project, "该仓库没有备份的草稿。")
-        } else {
-            Notify.info(project, "已恢复生成前的提交信息草稿。")
-        }
+        CommitMessageBridge.getInstance(project).applyMessage(entry.message)
     }
 }

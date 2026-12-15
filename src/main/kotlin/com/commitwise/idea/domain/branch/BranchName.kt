@@ -31,6 +31,12 @@ data class BranchRequest(val type: BranchType, val description: String, val numb
     fun editedVersion(name: String): String? =
         if (isRelease) release.matchEntire(name)?.groupValues?.get(1) else null
 
+    /** 切换普通类型时保留原日期和用户编辑过的描述，自动识别留到下次生成。 */
+    fun replacePrefix(name: String): String {
+        if (isRelease || type == BranchType.AUTO || '/' !in name) return name
+        return "${type.id}/${name.substringAfter('/')}"
+    }
+
     /** 无效输出不直接用于 Git，交给用户编辑或重新生成。 */
     fun fromModel(text: String): String? {
         val raw = text.trim().removeSurrounding("```").trim().removeSurrounding("`")

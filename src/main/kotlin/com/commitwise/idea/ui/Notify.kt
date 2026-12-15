@@ -12,10 +12,21 @@ object Notify {
 
     private const val GROUP = "CommitWise"
 
-    private fun notify(project: Project?, type: NotificationType, content: String): Notification {
+    private fun notify(
+        project: Project?,
+        type: NotificationType,
+        content: String,
+        vararg actions: Pair<String, () -> Unit>,
+    ): Notification {
         val group = NotificationGroupManager.getInstance().getNotificationGroup(GROUP)
         val notification = group.createNotification(content, type)
-        project?.let { notification.notify(it) } ?: notification.notify(null)
+        actions.forEach { (title, execute) ->
+            notification.addAction(NotificationAction.createSimple(title) {
+                notification.expire()
+                if (project?.isDisposed != true) execute()
+            })
+        }
+        notification.notify(project)
         return notification
     }
 
@@ -25,27 +36,11 @@ object Notify {
 
     fun error(project: Project?, content: String): Notification = notify(project, NotificationType.ERROR, content)
 
-    fun infoWith(project: Project?, content: String, vararg actions: Pair<String, () -> Unit>): Notification {
-        val n = notify(project, NotificationType.INFORMATION, content)
-        actions.forEach { (title, run) ->
-            n.addAction(NotificationAction.createSimple(title) {
-                n.expire()
-                run()
-            })
-        }
-        return n
-    }
+    fun infoWith(project: Project?, content: String, vararg actions: Pair<String, () -> Unit>): Notification =
+        notify(project, NotificationType.INFORMATION, content, *actions)
 
-    fun errorWith(project: Project?, content: String, vararg actions: Pair<String, () -> Unit>): Notification {
-        val n = notify(project, NotificationType.ERROR, content)
-        actions.forEach { (title, run) ->
-            n.addAction(NotificationAction.createSimple(title) {
-                n.expire()
-                run()
-            })
-        }
-        return n
-    }
+    fun errorWith(project: Project?, content: String, vararg actions: Pair<String, () -> Unit>): Notification =
+        notify(project, NotificationType.ERROR, content, *actions)
 
     fun openSettings(project: Project, configurableId: String = "commitwise.settings") {
         ShowSettingsUtil.getInstance().showSettingsDialog(project, configurableId)

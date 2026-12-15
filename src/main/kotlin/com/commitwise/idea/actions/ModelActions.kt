@@ -8,10 +8,10 @@ import com.commitwise.idea.ui.ShowLogDialog
 import com.commitwise.idea.ui.TestConnectionFlow
 import com.commitwise.idea.ui.HistoryFlow
 import com.commitwise.idea.ui.Notify
-import com.commitwise.idea.ui.RestoreDraftFlow
+import com.commitwise.idea.ui.CommitMessageBridge
 import com.commitwise.idea.app.ReviewStaged
-import com.commitwise.idea.app.GenerateCommit
-import com.commitwise.idea.services.ReviewStore
+import com.commitwise.idea.ui.StatusHolder
+import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.AnAction
 import com.intellij.openapi.actionSystem.AnActionEvent
 
@@ -65,21 +65,24 @@ class ShowHistoryAction : AnAction() {
 }
 
 class RestoreDraftAction : AnAction() {
+    override fun getActionUpdateThread() = ActionUpdateThread.EDT
+
+    override fun update(e: AnActionEvent) {
+        e.presentation.isEnabled = e.project?.let {
+            CommitMessageBridge.getInstance(it).hasBackup
+        } == true
+    }
+
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
-        RestoreDraftFlow.run(project)
+        CommitMessageBridge.getInstance(project).restore(e)
     }
 }
 
 class CancelRequestAction : AnAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
-        val deps = com.commitwise.idea.app.AppDeps(project)
-        if (deps.cancellation.cancel()) {
-            Notify.info(project, "已发送取消请求。")
-        } else {
-            Notify.info(project, "当前没有进行中的请求。")
-        }
+        StatusHolder.getInstance(project).cancel()
     }
 }
 
@@ -100,13 +103,6 @@ class ShowLogAction : AnAction() {
 class RerunReviewAction : AnAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
-        if (ReviewStore.getInstance(project).isRunning()) {
-            Notify.warn(project, "审查正在进行中，请稍候。")
-            return
-        }
-        ReviewStaged.run(project)
+        ReviewStaged.rerun(project)
     }
 }
-
-@Suppress("unused")
-private val unusedRefs = listOf(GenerateCommit::class.java)

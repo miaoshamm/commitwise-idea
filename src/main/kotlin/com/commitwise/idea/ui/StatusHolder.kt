@@ -1,97 +1,61 @@
 package com.commitwise.idea.ui
 
-import com.commitwise.idea.infra.config.ProviderPresets
-import com.commitwise.idea.infra.config.providerLabel
-import com.commitwise.idea.services.CommitWiseSettings
-import java.util.concurrent.CopyOnWriteArrayList
+import com.commitwise.idea.infra.ai.CancelToken
+import com.intellij.openapi.Disposable
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import com.intellij.openapi.progress.ProgressIndicator
+import com.intellij.openapi.project.Project
 
-/**
- * 状态栏数据源。
- *
- * 状态栏是用户唯一随时可见的位置，必须让它同时回答两个问题：
- * 「我现在用的是哪个模型」和「刚才的审查结果去哪看了」。
- */
-object StatusHolder {
+/** 任务在界面线程启动和结束，后台只更新进度。每个项目独立取消。 */
+@Service(Service.Level.PROJECT)
+class StatusHolder : Disposable {
+    enum class Operation(val label: String) { COMMIT("生成提交信息"), REVIEW("审查勾选的变更") }
 
-    enum class Phase { IDLE, COLLECTING, REQUESTING }
+    class Request(val operation: Operation) {
+        val token = CancelToken()
+        @Volatile var indicator: ProgressIndicator? = null
+        val cancelled get() = token.isCancelled || indicator?.isCanceled == true
 
-    @Volatile
-    var phase: Phase = Phase.IDLE
+        fun cancel() {
+            indicator?.cancel()
+            token.cancel()
+        }
+    }
+
+    @Volatile var active: Request? = null
         private set
+    private val listeners = mutableSetOf<() -> Unit>()
 
-    @Volatile
-    var actionText: String = ""
-        private set
-
-    @Volatile
-    var modelLabel: String = ""
-        private set
-
-    @Volatile
-    var providerText: String = ""
-        private set
-
-    @Volatile
-    var reviewTotal: Int? = null
-        private set
-
-    @Volatile
-    var lastResult: String = ""
-        private set
-
-    private val listeners = CopyOnWriteArrayList<() -> Unit>()
-
-    fun addListener(listener: () -> Unit) {
-        listeners.add(listener)
+    fun begin(operation: Operation): Request? {
+        if (active != null) return null
+        val request = Request(operation)
+        active = request
+        refresh()
+        return request
     }
 
-    fun removeListener(listener: () -> Unit) {
-        listeners.remove(listener)
+    fun end(request: Request) {
+        if (active !== request) return
+        active = null
+        refresh()
     }
 
-    private fun fire() = listeners.toList().forEach { it() }
-
-    fun refreshFromConfig() {
-        val state = CommitWiseSettings.getInstance().state
-        val preset = ProviderPresets.of(state.provider)
-        modelLabel = state.model.trim().ifEmpty { preset.defaultModel }
-        providerText = providerLabel(state.provider)
-        fire()
+    fun cancel() {
+        active?.cancel()
+        refresh()
     }
 
-    fun startCollecting() {
-        phase = Phase.COLLECTING
-        actionText = "读取暂存区…"
-        fire()
+    fun addListener(listener: () -> Unit) { listeners.add(listener) }
+    fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
+    fun refresh() = listeners.toList().forEach { it() }
+
+    override fun dispose() {
+        active?.cancel()
+        listeners.clear()
     }
 
-    fun startRequesting(text: String) {
-        phase = Phase.REQUESTING
-        actionText = text
-        fire()
-    }
-
-    fun succeeded(text: String) {
-        phase = Phase.IDLE
-        actionText = ""
-        lastResult = text
-        fire()
-    }
-
-    fun failed() {
-        phase = Phase.IDLE
-        actionText = ""
-        fire()
-    }
-
-    fun idle() {
-        phase = Phase.IDLE
-        actionText = ""
-        fire()
-    }
-
-    fun setReviewTotal(total: Int?) {
-        reviewTotal = total
-        fire()
+    companion object {
+        fun getInstance(project: Project) = project.service<StatusHolder>()
     }
 }

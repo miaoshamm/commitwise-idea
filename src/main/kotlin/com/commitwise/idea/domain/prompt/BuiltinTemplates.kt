@@ -26,7 +26,7 @@ object BuiltinTemplates {
             description = "默认模板。type(scope): subject + 中文正文",
             builtin = true,
             systemPrompt = "你是严格的提交信息撰写助手。只输出提交信息本身，不要输出解释、不要使用 Markdown 代码块、不要在前后加引号。",
-            userPrompt = """请根据下面的暂存区变更，生成一条符合 Conventional Commits 规范的提交信息。
+            userPrompt = """请根据下面勾选的变更，生成一条符合 Conventional Commits 规范的提交信息。
 
 要求：
 - 输出语言：{{language}}
@@ -52,7 +52,7 @@ object BuiltinTemplates {
             description = "English output with imperative mood subject",
             builtin = true,
             systemPrompt = "You are a precise commit message writer. Output the commit message only — no explanations, no markdown fences, no surrounding quotes.",
-            userPrompt = """Write a Conventional Commits message for the staged changes below.
+            userPrompt = """Write a Conventional Commits message for the selected changes below.
 
 Rules:
 - Language: English
@@ -77,7 +77,7 @@ Recent commits (style reference only):
             description = "以 emoji 开头的轻量风格",
             builtin = true,
             systemPrompt = "你是提交信息助手。只输出提交信息本身。",
-            userPrompt = """请根据暂存区变更生成一条 Gitmoji 风格的提交信息。
+            userPrompt = """请根据勾选的变更生成一条 Gitmoji 风格的提交信息。
 
 要求：
 - 首行格式：<emoji> <type>(<scope>): <subject>，例如 "✨ feat(api): 新增批量导出接口"

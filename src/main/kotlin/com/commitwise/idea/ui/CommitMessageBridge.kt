@@ -1,153 +1,213 @@
 package com.commitwise.idea.ui
 
 import com.commitwise.idea.infra.git.RepoHandle
-import com.commitwise.idea.infra.log.CommitWiseLogger
-import com.intellij.openapi.application.ApplicationManager
-import com.intellij.openapi.editor.EditorFactory
-import com.intellij.openapi.editor.ex.EditorEx
-import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.commitwise.idea.infra.git.RepoLocator
+import com.intellij.ide.DataManager
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DataKey
+import com.intellij.openapi.actionSystem.PlatformDataKeys
+import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.CommitMessageI
+import com.intellij.openapi.vcs.FilePath
+import com.intellij.openapi.vcs.VcsDataKeys
+import com.intellij.openapi.vcs.changes.Change
 import com.intellij.openapi.wm.ToolWindowId
 import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.ui.EditorTextField
 import java.awt.Component
 import java.awt.Container
+import java.awt.datatransfer.StringSelection
+import java.nio.file.Path
 
-enum class WriteOutcome { INPUT_BOX, CLIPBOARD }
+/** 同一次点击捕获勾选范围和草稿。后台线程只收到仓库与文件路径。 */
+data class CommitSelection(val repo: RepoHandle, val draft: CommitDraft?, val checked: Set<String>)
+data class CommitDraft(val control: CommitMessageI, val document: Document, val stamp: Long)
 
-/**
- * 写入提交信息输入框。
- *
- * 提交信息控件不支持撤销，所以写入前必须自己备份原草稿，
- * 否则用户手写了一半的提交信息会被无声覆盖。
- *
- * `CommitMessageI` 只有 setter，草稿内容从它内部的编辑器组件读。
- */
-object CommitMessageBridge {
-
-    private val backups = LinkedHashMap<String, String>()
+@Service(Service.Level.PROJECT)
+class CommitMessageBridge(private val project: Project) {
+    private data class Backup(val text: String, val generated: String)
+    private val backups = mutableMapOf<String, Backup>()
     private var lastRoot: String? = null
+    val hasBackup get() = backups.isNotEmpty()
 
-    fun write(project: Project, repo: RepoHandle, message: String): WriteOutcome {
-        val control = findCommitMessageControl(project)
-        // 只在没有备份时才记草稿：重试（先复制剪贴板、打开窗口后再写入）时不把刚生成的内容误当成原草稿
-        if (!backups.containsKey(repo.root)) {
-            backups[repo.root] = control?.let { readDraft(it) } ?: ""
-            lastRoot = repo.root
-        }
+    private fun window() = ToolWindowManager.getInstance(project).getToolWindow(ToolWindowId.COMMIT)
 
-        if (control != null) {
-            onEdt { control.setCommitMessage(message) }
-            CommitWiseLogger.debug("已写入提交输入框（${message.length} 字符）")
-            return WriteOutcome.INPUT_BOX
-        }
-
-        copyToClipboard(message)
-        return WriteOutcome.CLIPBOARD
+    private fun components(component: Component): Sequence<Component> = sequence {
+        yield(component)
+        if (component is Container) for (child in component.components) yieldAll(components(child))
     }
 
-    /**
-     * 主动激活 IDE 的提交工具窗口（对应 Ctrl+K / VCS → Commit）。
-     *
-     * 当用户在没有打开提交窗口的情况下点了「生成提交信息」时，调用此方法把窗口拉起来，
-     * 随后 [write] 重试即能找到提交信息控件并写入——与 IDEA 原生 git 提交流程保持一致，
-     * 而不是默默把内容塞进剪贴板让用户自己找地方贴。
-     */
-    fun activateCommitToolWindow(project: Project) {
-        onEdt {
+    private fun editor(event: AnActionEvent? = null, original: CommitDraft? = null): CommitDraft? {
+        val control = event?.getData(VcsDataKeys.COMMIT_MESSAGE_CONTROL)
+            ?: original?.control?.takeIf { (it as? Component)?.isShowing == true }
+            ?: window()?.contentManager?.selectedContent?.component?.let { root ->
+                components(root).filterIsInstance<CommitMessageI>().firstOrNull()
+            } ?: return null
+        val component = control as? Component
+        val document = event?.getData(VcsDataKeys.COMMIT_MESSAGE_DOCUMENT)
+            ?: component?.let {
+                val context = DataManager.getInstance().getDataContext(it)
+                VcsDataKeys.COMMIT_MESSAGE_DOCUMENT.getData(context)
+                    ?: components(it).filterIsInstance<EditorTextField>().firstOrNull()?.document
+            } ?: return null
+        return CommitDraft(control, document, document.modificationStamp)
+    }
+
+    /** 兼容旧提交面板和新版工作流。读取失败与空选择都不扩大为整个工作区。 */
+    private fun paths(event: AnActionEvent?, draft: CommitDraft?): List<String>? {
+        val component = draft?.control as? Component
+        val context = component?.let { DataManager.getInstance().getDataContext(it) }
+        val workflow = event?.getData(workflowKey) ?: context?.let { workflowKey.getData(it) }
+        val candidates = sequence<Any> {
+            if (workflow != null) yield(workflow)
+            yieldAll(generateSequence(event?.getData(PlatformDataKeys.CONTEXT_COMPONENT)) { it.parent })
+            yieldAll(generateSequence(component) { it.parent })
+        }
+        for (panel in candidates) {
+            val methods = panel.javaClass.methods
+            val read = methods.firstOrNull { it.name == "getIncludedChanges" && it.parameterCount == 0 } ?: continue
             try {
-                val mgr = ToolWindowManager.getInstance(project)
-                val tw = mgr.getToolWindow(ToolWindowId.COMMIT) ?: return@onEdt
-                if (!tw.isAvailable) return@onEdt
-                tw.show(null)
-                tw.activate(null, false)
-                CommitWiseLogger.debug("已激活提交工具窗口")
-            } catch (e: Exception) {
-                CommitWiseLogger.warn("激活提交工具窗口失败：${e.message}")
-            }
-        }
-    }
-
-    fun hasBackup(): Boolean = backups.isNotEmpty()
-
-    /** 恢复上一次被覆盖的草稿，返回恢复的仓库根目录 */
-    fun restore(project: Project, repo: RepoHandle): String? {
-        val previous = backups[repo.root] ?: return null
-        val control = findCommitMessageControl(project)
-        if (control != null) {
-            onEdt { control.setCommitMessage(previous) }
-        } else {
-            copyToClipboard(previous)
-        }
-        backups.remove(repo.root)
-        return repo.root
-    }
-
-    fun peek(): String? = lastRoot?.let { backups[it] }
-
-    fun copyToClipboard(text: String) {
-        onEdt {
-            java.awt.Toolkit.getDefaultToolkit().systemClipboard
-                .setContents(java.awt.datatransfer.StringSelection(text), null)
-        }
-    }
-
-    private fun onEdt(action: () -> Unit) {
-        val app = ApplicationManager.getApplication()
-        if (app.isDispatchThread) action() else app.invokeAndWait(action)
-    }
-
-    /** 读取当前草稿：提交信息控件内部是一个编辑器组件 */
-    private fun readDraft(control: CommitMessageI): String {
-        val text = runCatching {
-            val field = control.javaClass.methods.firstOrNull {
-                it.name == "getEditor" || it.name == "getEditorField"
-            }
-            val editor = field?.invoke(control)
-            when (editor) {
-                is EditorEx -> editor.document.text
-                is com.intellij.openapi.editor.Editor -> editor.document.text
-                null -> null
-                else -> {
-                    // EditorTextField 之类：反射拿 document
-                    val docGetter = editor.javaClass.methods.firstOrNull { it.name == "getDocument" }
-                    (docGetter?.invoke(editor) as? com.intellij.openapi.editor.Document)?.text
-                }
-            }
-        }.getOrNull()
-        return text ?: ""
-    }
-
-    /** 在提交工具窗口里找到提交信息控件（一个实现 CommitMessageI 的 Swing 组件） */
-    fun findCommitMessageControl(project: Project): CommitMessageI? {
-        val manager = ToolWindowManager.getInstance(project)
-        val toolWindow = manager.getToolWindow(ToolWindowId.COMMIT) ?: return null
-        for (content in toolWindow.contentManager.contents) {
-            findIn(content.component)?.let { return it }
-        }
-        return null
-    }
-
-    private fun findIn(component: Component?): CommitMessageI? {
-        if (component == null) return null
-        if (component is CommitMessageI) return component
-        if (component is Container) {
-            for (child in component.components) {
-                findIn(child)?.let { return it }
+                val changes = items(read.invoke(panel)) ?: continue
+                val untracked = methods.firstOrNull {
+                    it.name == "getIncludedUnversionedFiles" && it.parameterCount == 0
+                }?.invoke(panel)
+                return buildList {
+                    for (change in changes.filterIsInstance<Change>()) {
+                        change.beforeRevision?.file?.path?.let { add(it) }
+                        change.afterRevision?.file?.path?.let { add(it) }
+                    }
+                    items(untracked)?.filterIsInstance<FilePath>()?.forEach { add(it.path) }
+                }.distinct()
+            } catch (e: ReflectiveOperationException) {
+                com.commitwise.idea.infra.log.CommitWiseLogger.warn("读取勾选项失败：${e.javaClass.simpleName}")
             }
         }
         return null
     }
 
-    @Suppress("unused")
-    private fun warmUp(project: Project) {
-        // 触发一次编辑器服务初始化，避免首次写入时的类加载卡顿
-        EditorFactory.getInstance()
-        FileDocumentManager.getInstance()
+    private fun items(value: Any?): Iterable<*>? = when (value) {
+        is Iterable<*> -> value
+        is Array<*> -> value.asIterable()
+        else -> null
     }
 
-    fun logAvailability(project: Project) {
-        val present = findCommitMessageControl(project) != null
-        CommitWiseLogger.debug("提交输入框可用：$present")
+    private fun grouped(files: List<String>): Map<String, List<String>> {
+        val roots = RepoLocator.roots(project)
+        return files.mapNotNull { path ->
+            RepoLocator.containing(roots, path)?.let { root ->
+                root to Path.of(root).relativize(Path.of(path).normalize()).toString().replace('\\', '/')
+            }
+        }.groupBy({ it.first }, { it.second })
+    }
+
+    fun capture(event: AnActionEvent?): CommitSelection? {
+        val draft = editor(event)
+        val files = paths(event, draft)
+        if (files.isNullOrEmpty()) {
+            window()?.takeIf { it.isAvailable }?.activate(null)
+            Notify.warn(project, if (files == null) "请从提交窗口勾选文件后再次操作。" else "请先在提交窗口勾选文件。")
+            return null
+        }
+        val groups = grouped(files)
+        if (groups.isEmpty()) {
+            Notify.warn(project, "勾选的文件不属于当前项目的 Git 仓库。")
+            return null
+        }
+        val root = RepoLocator.choose(project, groups.keys.sorted(), RepoLocator.preferredRoot(project, event))
+            ?: return null
+        return CommitSelection(RepoHandle(root, groups.getValue(root)), draft, files.toSet())
+    }
+
+    /** 核对原草稿和勾选范围。首次找到的提交框只有为空时才允许自动写入。 */
+    fun deliver(selection: CommitSelection, message: String) {
+        val initial = selection.draft
+        withEditor(message, initial) { current ->
+            val root = selection.repo.root
+            val unchanged = if (initial == null) {
+                current.document.textLength == 0
+            } else {
+                initial.document === current.document && initial.stamp == current.stamp
+            }
+            if (unchanged && paths(null, current)?.toSet() == selection.checked) {
+                write(root, current, message)
+            } else {
+                Notify.infoWith(project, "已生成提交信息，当前草稿已保留。",
+                    "应用生成结果" to { applyMessage(message, initial) },
+                    "复制" to { copyToClipboard(message) })
+            }
+        }
+    }
+
+    /** 主动应用历史或之前的生成结果，备份归属当前输入框对应的仓库。 */
+    fun applyMessage(message: String, original: CommitDraft? = null) {
+        withEditor(message, original) { draft ->
+            val selected = paths(null, draft)?.let { grouped(it).keys }.orEmpty()
+            val root = selected.singleOrNull()
+                ?: RepoLocator.preferredRoot(project)?.takeIf { selected.isEmpty() || it in selected }
+                ?: selected.firstOrNull()
+                ?: RepoLocator.roots(project).firstOrNull()
+            if (root == null) {
+                Notify.infoWith(project, "请先打开 Git 仓库。", "复制内容" to { copyToClipboard(message) })
+            } else {
+                write(root, draft, message)
+            }
+        }
+    }
+
+    private fun write(root: String, draft: CommitDraft, message: String) {
+        val previous = draft.document.text
+        if (previous == message) return
+        val original = backups[root]?.takeIf { it.generated == previous }?.text ?: previous
+        draft.control.setCommitMessage(message)
+        backups[root] = Backup(original, draft.document.text)
+        lastRoot = root
+    }
+
+    fun restore(event: AnActionEvent) {
+        val last = lastRoot ?: return
+        val initial = editor(event)
+        val selected = paths(event, initial)?.let { grouped(it).keys }.orEmpty()
+        val root = when {
+            selected.isEmpty() || last in selected -> last
+            else -> selected.filter { it in backups }.singleOrNull()
+        }
+        val backup = root?.let { backups[it] }
+        if (root == null || backup == null) {
+            Notify.warn(project, "当前勾选范围没有可直接恢复的草稿。")
+            return
+        }
+        withEditor(backup.text, initial) { draft ->
+            if (draft.document.text != backup.generated) {
+                Notify.infoWith(project, "当前草稿已编辑，未覆盖。", "复制原草稿" to { copyToClipboard(backup.text) })
+                return@withEditor
+            }
+            draft.control.setCommitMessage(backup.text)
+            backups.remove(root)
+            lastRoot = backups.keys.lastOrNull()
+        }
+    }
+
+    private fun withEditor(message: String, original: CommitDraft? = null, use: (CommitDraft) -> Unit) {
+        if (project.isDisposed) return
+        editor(original = original)?.let { use(it); return }
+        fun retry() {
+            if (project.isDisposed) return
+            val draft = editor()
+            if (draft != null) use(draft)
+            else Notify.infoWith(project, "提交输入框不可用。", "复制内容" to { copyToClipboard(message) })
+        }
+        val toolWindow = window()
+        if (toolWindow?.isAvailable == true) toolWindow.show { retry() } else retry()
+    }
+
+    companion object {
+        private val workflowKey = DataKey.create<Any>("Vcs.CommitWorkflowUI")
+        fun getInstance(project: Project) = project.service<CommitMessageBridge>()
+        fun copyToClipboard(text: String) {
+            com.intellij.openapi.ide.CopyPasteManager.getInstance().setContents(StringSelection(text))
+        }
     }
 }

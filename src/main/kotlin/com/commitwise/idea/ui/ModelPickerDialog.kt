@@ -1,18 +1,11 @@
 package com.commitwise.idea.ui
 
-import com.commitwise.idea.infra.ai.AiError
-import com.commitwise.idea.infra.ai.CancelToken
 import com.commitwise.idea.infra.ai.ModelCache
 import com.commitwise.idea.infra.ai.ModelCatalog
 import com.commitwise.idea.infra.ai.ModelInfo
-import com.commitwise.idea.infra.config.ProviderPresets
-import com.commitwise.idea.infra.log.CommitWiseLogger
 import com.commitwise.idea.services.CommitWiseSettings
-import com.commitwise.idea.services.Secrets
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
-import com.intellij.openapi.ui.Messages
 import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBList
 import com.intellij.ui.components.JBScrollPane
@@ -20,25 +13,28 @@ import com.intellij.ui.components.JBTextField
 import com.intellij.util.ui.JBUI
 import java.awt.BorderLayout
 import java.awt.Dimension
-import javax.swing.Action
+import java.awt.event.HierarchyEvent
+import javax.swing.JButton
 import javax.swing.DefaultListModel
 import javax.swing.JComponent
 import javax.swing.JPanel
 import javax.swing.ListSelectionModel
-import javax.swing.event.DocumentEvent
-import javax.swing.event.DocumentListener
 
-/**
- * 模型选择器：接口返回的列表 + 用户手填的候选合并展示，支持过滤与刷新。
- * 对应 VSCode 版设置页里的自绘 combobox。
- */
-class ModelPickerDialog(
-    private val project: Project?,
-    private val currentModel: String,
+/** 在打开时的配置快照上搜索和刷新，确认后由调用方决定是否保存。 */
+class ModelPickerDialog internal constructor(
+    project: Project?,
+    private val request: ModelRequest,
 ) : DialogWrapper(project) {
+    constructor(project: Project?, currentModel: String) : this(
+        project, ModelRequest(CommitWiseSettings.getInstance().toRawConfig().copy(model = currentModel)),
+    )
 
-    private val settings = CommitWiseSettings.getInstance()
+    private val raw = request.raw
+    private val task = ModelTask(project)
     private val cache = ModelCache.getInstance()
+    private var allModels = modelCandidates(raw, cache.get(raw.provider, raw.baseUrl).orEmpty())
+    private val refresh = JButton("刷新模型列表")
+    private var opened = false
     private val filter = JBTextField()
     private val listModel = DefaultListModel<ModelInfo>()
     private val list = JBList(listModel)
@@ -51,44 +47,34 @@ class ModelPickerDialog(
         title = "选择模型"
         setOKButtonText("使用该模型")
         init()
-        loadModels()
-        filter.document.addDocumentListener(object : DocumentListener {
-            override fun insertUpdate(e: DocumentEvent?) = applyFilter()
-            override fun removeUpdate(e: DocumentEvent?) = applyFilter()
-            override fun changedUpdate(e: DocumentEvent?) = applyFilter()
-        })
-    }
-
-    private fun loadModels() {
-        val state = settings.state
-        val merged = LinkedHashMap<String, ModelInfo>()
-        merged[state.model.trim()] = ModelInfo(state.model.trim(), "当前使用")
-        cache.get(state.provider, state.baseUrl)?.forEach { merged[it.id] = it }
-        state.availableModels.forEach { id ->
-            if (id.isNotBlank()) merged.putIfAbsent(id.trim(), ModelInfo(id.trim(), "手填候选"))
+        refresh.addActionListener { refreshFromApi() }
+        list.addListSelectionListener { setOKActionEnabled(list.selectedIndex >= 0) }
+        applyFilter()
+        hint.text = "共 ${allModels.size} 个候选"
+        filter.onTextChange { applyFilter() }
+        // 对话框可见后再取得模态上下文，否则刷新回调会一直等到窗口关闭。
+        list.addHierarchyListener { event ->
+            if (!opened && event.changeFlags and HierarchyEvent.SHOWING_CHANGED.toLong() != 0L && list.isShowing) {
+                opened = true
+                if (raw.autoFetchModels && raw.baseUrl.isNotBlank() && refresh.isEnabled &&
+                    cache.needsRefresh(raw.provider, raw.baseUrl)
+                ) refreshFromApi()
+            }
         }
-        ProviderPresets.of(state.provider).suggestions.forEach { s ->
-            merged.putIfAbsent(s.id, ModelInfo(s.id, s.note))
-        }
-
-        val models = merged.values.filter { it.id.isNotEmpty() }
-        val ordered = ModelCatalog.sortModels(models)
-        listModel.clear()
-        ordered.forEach { listModel.addElement(it) }
-        list.selectedIndex = (0 until listModel.size()).firstOrNull { listModel.getElementAt(it).id == currentModel } ?: 0
-        hint.text = "共 ${ordered.size} 个候选"
     }
-
-    private val allModels = mutableListOf<ModelInfo>()
 
     private fun applyFilter() {
-        val needle = filter.text.trim().lowercase()
-        val snapshot = (0 until listModel.size()).map { listModel.getElementAt(it) }
-        if (allModels.isEmpty()) allModels.addAll(snapshot)
-        val source = if (allModels.isNotEmpty()) allModels else snapshot
+        val selected = list.selectedValue?.id ?: raw.model
+        val needle = filter.text.trim()
+        val visible = allModels.filter {
+            it.id.contains(needle, ignoreCase = true) || it.note.orEmpty().contains(needle, ignoreCase = true)
+        }
         listModel.clear()
-        source.filter { needle.isEmpty() || it.id.lowercase().contains(needle) || (it.note ?: "").lowercase().contains(needle) }
-            .forEach { listModel.addElement(it) }
+        visible.forEach { listModel.addElement(it) }
+        setOKActionEnabled(visible.isNotEmpty())
+        if (visible.isEmpty()) return
+        list.selectedIndex = visible.indexOfFirst { it.id == selected }.coerceAtLeast(0)
+        list.ensureIndexIsVisible(list.selectedIndex)
     }
 
     override fun createCenterPanel(): JComponent {
@@ -127,58 +113,39 @@ class ModelPickerDialog(
         val scroll = JBScrollPane(list)
         scroll.preferredSize = Dimension(JBUI.scale(520), JBUI.scale(320))
 
-        val refresh = javax.swing.JButton("刷新模型列表").apply {
-            addActionListener { refreshFromApi() }
-        }
+        refresh.isEnabled = ModelCatalog.supportsModelList(raw.provider)
+        if (!refresh.isEnabled) refresh.toolTipText = "请在配置中手填部署名称"
 
         return JPanel(BorderLayout(0, JBUI.scale(8))).apply {
             add(top, BorderLayout.NORTH)
             add(scroll, BorderLayout.CENTER)
             add(JPanel(BorderLayout()).apply {
-                add(hint, BorderLayout.WEST)
+                add(hint, BorderLayout.CENTER)
                 add(refresh, BorderLayout.EAST)
             }, BorderLayout.SOUTH)
         }
     }
 
     private fun refreshFromApi() {
-        val state = settings.state
-        val provider = state.provider
-        if (!ModelCatalog.supportsModelList(provider)) {
-            hint.text = "该服务商不支持自动获取，请直接在设置里手填模型名"
-            return
-        }
-        hint.text = "正在获取…"
-        ApplicationManager.getApplication().executeOnPooledThread {
-            try {
-                val apiKey = Secrets.resolve(provider, state.apiKeyEnv)
-                val models = cache.fetch(provider, state.baseUrl, apiKey, 15000, CancelToken())
-                ApplicationManager.getApplication().invokeLater {
-                    allModels.clear()
-                    allModels.addAll(ModelCatalog.sortModels(models))
-                    listModel.clear()
-                    allModels.forEach { listModel.addElement(it) }
-                    if (listModel.size() > 0) list.selectedIndex = 0
-                    hint.text = "已获取 ${models.size} 个模型，双击或选中后点「使用该模型」"
-                }
-            } catch (e: Exception) {
-                CommitWiseLogger.warn("获取模型列表失败：${e.message}")
-                ApplicationManager.getApplication().invokeLater {
-                    hint.text = if (e is AiError) e.toUserMessage() else "获取失败：${e.message}"
-                }
-            }
+        refresh.isEnabled = false
+        hint.text = "正在获取模型列表…"
+        task.run(request::fetch) { result ->
+            refresh.isEnabled = true
+            result.onSuccess { models ->
+                allModels = modelCandidates(raw, models)
+                applyFilter()
+                hint.text = "已获取 ${models.size} 个模型"
+            }.onFailure { hint.text = it.requestMessage() }
         }
     }
 
     override fun doOKAction() {
-        val picked = list.selectedValue
-        if (picked == null) {
-            Messages.showInfoMessage("请先选择一个模型。", "CommitWise")
-            return
-        }
-        selectedModel = picked.id
+        selectedModel = list.selectedValue?.id ?: return
         super.doOKAction()
     }
 
-    override fun createActions(): Array<Action> = arrayOf(okAction, cancelAction)
+    override fun dispose() {
+        task.cancel()
+        super.dispose()
+    }
 }

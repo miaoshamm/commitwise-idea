@@ -8,21 +8,27 @@ Use your own LLM to name Git branches, write commit messages and review code cha
 <br/><br/>
 <b>Highlights</b>
 <ul>
-  <li>Open Tools → CommitWise → 生成分支名称 to name a branch from a task description and the current local date, even on a clean working tree. Edit or copy the result, or create and switch from the current commit or a searchable remote branch.</li>
+  <li>Open Git → AI 生成分支名称 or Tools → CommitWise → AI 生成分支名称 to name a branch from a task description and the current local date, even on a clean working tree. Edit or copy the result, or create and switch from the current commit or a searchable remote branch.</li>
   <li>Generate Conventional Commits / Angular / Gitmoji / plain-text messages; the draft in the commit input box is backed up before writing and can be restored.</li>
-  <li>Review staged code across five dimensions (defect / security / performance / maintainability / test); issues are anchored to exact added lines with file-level fallback.</li>
+  <li>Review files checked in the Commit window in the background across five dimensions (defect / security / performance / maintainability / test); issues are anchored to exact added lines with file-level fallback.</li>
   <li>Editor squiggles plus Alt+Enter Quick Fix to apply a model suggestion (replace / insert below / cancel) with undo support.</li>
   <li>OpenAI-compatible (DeepSeek / Qwen / Moonshot / GLM / self-hosted gateway), Anthropic, Azure OpenAI, and local Ollama adapters. Keys are stored in the IDE PasswordSafe, never in config files.</li>
   <li>Secret-like values are redacted before sending; glob exclusion rules and per-file/total char budgets keep context size under control.</li>
   <li>Commit message history (last 10, ring buffer), review report exportable to Markdown, status bar showing model and last review issue count.</li>
 </ul>
 <br/>
-The plugin is commit-dialog aware: it reads the checkbox-selected files in IDEA's Commit dialog (not only <code>git diff --cached</code>), so it works the way you actually commit in IDEA.
+Use the native Commit toolbar to generate a message, select a template, review changes or restore your draft. The status bar menu provides shortcuts and cancellation for the current project.
 <br/><br/>
 Docs, screenshots and configuration examples: <a href="https://commitwise.aikio.blog/">commitwise.aikio.blog</a>
 ]]></description>
 
     <change-notes><![CDATA[
+<b>0.7.0</b><br/>
+<ul>
+  <li>Generate and review checked files in the background, cancel from the toolbar, and keep edits made while waiting.</li>
+  <li>Search branch bases in a popup, keep your branch name when editing the description, and use the status bar menu to reach common actions.</li>
+  <li>Test unsaved settings and keep credentials separate for each endpoint.</li>
+</ul>
 <b>0.6.0</b><br/>
 <ul>
   <li>Generate a short English branch name from a description and project summary. The plugin adds the local month and day (MMDD) automatically. Choose a prefix or let the model classify the change.</li>
@@ -59,7 +65,7 @@ Initial release on JetBrains Marketplace.<br/>
 
         <!-- 工具窗口：审查问题 -->
         <toolWindow id="CommitWise" anchor="right" factoryClass="com.commitwise.idea.ui.ReviewToolWindowFactory"
-                    icon="/icons/toolWindow.svg" canCloseContents="true"/>
+                    icon="/icons/toolWindow.svg" canCloseContents="false"/>
 
         <!-- 状态栏 -->
         <statusBarWidgetFactory implementation="com.commitwise.idea.ui.CommitWiseStatusWidgetFactory"
@@ -82,16 +88,20 @@ Initial release on JetBrains Marketplace.<br/>
         <group id="CommitWise.CommitToolbar">
             <add-to-group group-id="Vcs.MessageActionGroup" anchor="first"/>
             <action id="CommitWise.GenerateCommit" class="com.commitwise.idea.actions.GenerateCommitAction"
-                    text="生成提交信息" description="读取暂存区 diff，用大模型生成规范 commit 信息"
+                    text="生成提交信息" description="根据提交窗口勾选的文件生成提交信息，再次点击可停止"
                     icon="/icons/generate.svg"/>
             <action id="CommitWise.GenerateWithTemplate" class="com.commitwise.idea.actions.GenerateWithTemplateAction"
-                    text="选择模板生成…" description="用指定提示词模板生成提交信息"
-                    icon="/icons/template.svg"/>
+                    text="选择本次提交模板" description="用指定提示词模板生成提交信息"
+                    icon="/icons/dropdown.svg"/>
             <separator/>
             <action id="CommitWise.ReviewStaged" class="com.commitwise.idea.actions.ReviewStagedAction"
-                    text="审查暂存区代码" description="对暂存区变更做代码审查，问题定位到行"
+                    text="审查勾选的变更" description="后台审查勾选的变更，再次点击可停止"
                     icon="/icons/review.svg"/>
+            <action id="CommitWise.RestoreDraft" class="com.commitwise.idea.actions.RestoreDraftAction"
+                    text="恢复原草稿" description="恢复被上次写入替换的提交信息" icon="AllIcons.Actions.Undo"/>
         </group>
+        <action id="CommitWise.CancelRequest" class="com.commitwise.idea.actions.CancelRequestAction"
+                text="取消当前任务" icon="/icons/stop.svg"/>
 
         <!-- Tools 菜单：只保留高频入口，其余在设置页 / 审查工具窗口里 -->
         <group id="CommitWise.ToolsMenu" text="CommitWise" popup="true" icon="/icons/toolWindow.svg">
@@ -99,16 +109,20 @@ Initial release on JetBrains Marketplace.<br/>
             <action id="CommitWise.Menu.GenerateCommit" class="com.commitwise.idea.actions.GenerateCommitAction"
                     text="生成提交信息" icon="/icons/generate.svg"/>
             <action id="CommitWise.GenerateBranchName" class="com.commitwise.idea.actions.GenerateBranchNameAction"
-                    text="生成分支名称" description="根据需求生成分支名称，从当前提交或远端分支创建并切换"/>
+                    text="AI 生成分支名称…" description="根据需求生成分支名称，从当前提交或远端分支创建并切换"
+                    icon="AllIcons.Vcs.Branch">
+                <add-to-group group-id="Git.MainMenu" anchor="after" relative-to-action="Git.CreateNewBranch"/>
+                <add-to-group group-id="Git.Branches.List" anchor="after" relative-to-action="Git.CreateNewBranch"/>
+            </action>
             <action id="CommitWise.Menu.ReviewStaged" class="com.commitwise.idea.actions.ReviewStagedAction"
-                    text="审查暂存区代码" icon="/icons/review.svg"/>
+                    text="审查勾选的变更" icon="/icons/review.svg"/>
             <action id="CommitWise.ShowReviewWindow" class="com.commitwise.idea.actions.ShowReviewWindowAction"
                     text="打开审查问题窗口" icon="/icons/toolWindow.svg"/>
             <separator/>
             <action id="CommitWise.QuickSetup" class="com.commitwise.idea.actions.QuickSetupAction"
                     text="快速配置模型" icon="/icons/setup.svg"/>
             <action id="CommitWise.SelectModel" class="com.commitwise.idea.actions.SelectModelAction"
-                    text="选择模型…" icon="/icons/template.svg"/>
+                    text="切换模型…" icon="/icons/template.svg"/>
             <action id="CommitWise.SetApiKey" class="com.commitwise.idea.actions.SetApiKeyAction"
                     text="设置 API 密钥" icon="/icons/key.svg"/>
             <separator/>

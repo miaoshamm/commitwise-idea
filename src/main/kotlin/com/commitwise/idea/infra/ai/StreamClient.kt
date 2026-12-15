@@ -23,6 +23,31 @@ object StreamClient {
         .proxy(ProxySelector.getDefault())
         .build()
 
+    private fun send(request: HttpRequest, token: CancelToken): HttpResponse<InputStream> {
+        val future = client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
+        token.onCancel { future.cancel(true) }
+        val response = try {
+            future.get()
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw AiError("请求已取消", AiErrorCode.ABORTED)
+        } catch (e: java.util.concurrent.ExecutionException) {
+            token.throwIfCancelled()
+            throw e.cause ?: e
+        } catch (e: InterruptedException) {
+            future.cancel(true)
+            throw e
+        }
+        token.onCancel {
+            try {
+                response.body().close()
+            } catch (e: IOException) {
+                com.commitwise.idea.infra.log.CommitWiseLogger.debug("关闭已取消的响应失败：${e.javaClass.simpleName}")
+            }
+        }
+        token.throwIfCancelled()
+        return response
+    }
+
     fun postJson(
         url: String,
         headers: Map<String, String>,
@@ -38,7 +63,7 @@ object StreamClient {
             builder.header(k, v)
         }
         try {
-            return client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
+            return send(builder.build(), token)
         } catch (e: HttpTimeoutException) {
             throw AiError("请求超时", AiErrorCode.TIMEOUT)
         } catch (e: IOException) {
@@ -57,7 +82,7 @@ object StreamClient {
             .GET()
         for ((k, v) in headers) builder.header(k, v)
         try {
-            val res = client.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream())
+            val res = send(builder.build(), token)
             val text = res.body().use { String(it.readBytes(), StandardCharsets.UTF_8) }
             if (res.statusCode() !in 200..299) {
                 throw httpError(res.statusCode(), text)

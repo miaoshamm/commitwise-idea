@@ -32,7 +32,7 @@ class AiError(
     fun toUserMessage(): String = when (code) {
         AiErrorCode.AUTH -> "API 密钥无效或已过期，请执行「CommitWise: 设置 API 密钥」重新填写"
         AiErrorCode.RATE_LIMIT -> "触发了服务商的速率限制，请稍后重试"
-        AiErrorCode.TIMEOUT -> "请求超时，可在设置中调大请求超时时间，或减少暂存区变更量"
+        AiErrorCode.TIMEOUT -> "请求超时，可在高级请求参数中延长超时时间。"
         AiErrorCode.NETWORK -> "网络请求失败：${message ?: ""}"
         AiErrorCode.SERVER -> "模型服务返回 ${status ?: ""} 错误，稍后重试；若持续失败请检查网关地址"
         AiErrorCode.ABORTED -> "请求已取消"
@@ -52,8 +52,20 @@ class CancelToken {
 
     val isCancelled: Boolean get() = cancelled
 
+    private var abort: (() -> Unit)? = null
+
+    @Synchronized
     fun cancel() {
+        if (cancelled) return
         cancelled = true
+        abort?.invoke()
+        abort = null
+    }
+
+    /** 请求建立和读取响应分别有不同的取消操作，覆盖注册前已取消的情况。 */
+    @Synchronized
+    internal fun onCancel(action: () -> Unit) {
+        if (cancelled) action() else abort = action
     }
 
     fun throwIfCancelled() {

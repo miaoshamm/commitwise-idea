@@ -21,6 +21,7 @@ import com.commitwise.idea.infra.git.branchMessage
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.util.io.FileUtil
 import com.intellij.openapi.util.text.StringUtil
 import com.intellij.openapi.vcs.changes.VcsDirtyScopeManager
 import com.intellij.openapi.vfs.LocalFileSystem
@@ -34,24 +35,37 @@ import java.awt.BorderLayout
 import java.awt.CardLayout
 import java.awt.GridBagConstraints
 import java.awt.GridBagLayout
-import java.awt.event.ActionEvent
-import javax.swing.AbstractAction
+import java.awt.event.InputEvent
+import java.awt.event.ItemEvent
+import java.awt.event.KeyEvent
+import java.io.File
 import javax.swing.Action
 import javax.swing.DefaultComboBoxModel
 import javax.swing.JButton
 import javax.swing.JComponent
 import javax.swing.JPanel
+import javax.swing.KeyStroke
 import javax.swing.SwingUtilities
 
-class BranchNameDialog(private val project: Project) : DialogWrapper(project) {
+class BranchNameDialog(
+    private val project: Project,
+    private val preferredRoot: String? = null,
+) : DialogWrapper(project) {
+    private class Repository(val path: String, private val label: String) {
+        override fun toString() = label
+    }
+
     private val deps = AppDeps(project)
-    private val repository = ComboBox<String>()
+    private val repositoryLabel = JBLabel("当前仓库").apply { isVisible = false }
+    private val repository = ComboBox<Repository>().apply { isVisible = false }
     private val base = JButton().apply { putClientProperty("html.disable", true) }
     private val type = ComboBox(BranchType.entries.toTypedArray())
+    private val descriptionLabel = JBLabel("功能描述")
     private val description = JBTextArea(3, 42).apply {
         lineWrap = true
         wrapStyleWord = true
     }
+    private val descriptionPane = JBScrollPane(description)
     private val numberLabel = JBLabel("日期编号")
     private val dateCode = JBLabel(localDateCode())
     private val version = JBTextField()
@@ -59,9 +73,10 @@ class BranchNameDialog(private val project: Project) : DialogWrapper(project) {
         add(dateCode, "date")
         add(version, "version")
     }
-    private val name = JBTextField()
+    private val branchName = JBTextField(26)
     private val status = JBTextArea(2, 42).apply {
         isEditable = false
+        isFocusable = false
         isOpaque = false
         lineWrap = true
         wrapStyleWord = true
@@ -70,22 +85,32 @@ class BranchNameDialog(private val project: Project) : DialogWrapper(project) {
         isVisible = false
         addActionListener { QuickSetupFlow.run(project) }
     }
-    private val copy = object : AbstractAction("复制名称") {
-        override fun actionPerformed(e: ActionEvent) {
-            CommitMessageBridge.copyToClipboard(name.text)
+    private val copy = JButton("复制名称").apply {
+        isDefaultCapable = false
+        addActionListener {
+            CommitMessageBridge.copyToClipboard(branchName.text)
             status.text = "已复制分支名称。"
         }
     }
-    private val create = object : AbstractAction("创建并切换") {
-        override fun actionPerformed(e: ActionEvent) = createBranch()
+    private val create = JButton("创建并切换").apply {
+        isDefaultCapable = false
+        isFocusable = false
+        addActionListener { createBranch() }
+    }
+    private val resultLabel = JBLabel("分支名称").apply { isVisible = false }
+    private val resultRow = JPanel(BorderLayout(JBUI.scale(6), 0)).apply {
+        isVisible = false
+        add(branchName, BorderLayout.CENTER)
+        add(copy, BorderLayout.EAST)
     }
 
     private var task: BranchTask? = null
+    private var picker: BranchPicker? = null
     private var head: BranchHead? = null
     private var remote: RemoteBranch? = null
-    private var preview = false
+    private var generated: BranchRequest? = null
     private var syncingVersion = false
-    private val root get() = repository.selectedItem as String
+    private val root get() = (repository.selectedItem as Repository).path
     private val selectedType get() = type.selectedItem as BranchType
     private val release get() = selectedType == BranchType.RELEASE
 
@@ -94,21 +119,27 @@ class BranchNameDialog(private val project: Project) : DialogWrapper(project) {
         init()
         version.emptyText.text = "例如 1.2.0"
         base.addActionListener {
-            val picker = BranchPickerDialog(project, root, head ?: return@addActionListener, remote)
-            if (picker.showAndGet()) {
-                remote = picker.selection
+            picker?.show(base, head ?: return@addActionListener, remote)
+        }
+        type.addActionListener {
+            if (release != version.isVisible) {
+                descriptionLabel.isVisible = !release
+                descriptionPane.isVisible = !release
+                (numbers.layout as CardLayout).show(numbers, if (release) "version" else "date")
+                numberLabel.text = if (release) "版本号" else "日期编号"
+                resetPreview()
+                pack()
+                (if (release) version else description).requestFocusInWindow()
+            } else if (generated != null && !release) {
+                val renamed = request().replacePrefix(branchName.text)
+                if (renamed != branchName.text) branchName.text = renamed
                 updateForm()
             }
         }
-        type.addActionListener {
-            (numbers.layout as CardLayout).show(numbers, if (release) "version" else "date")
-            numberLabel.text = if (release) "版本号" else "日期编号"
-            resetPreview()
-        }
-        description.onEdit { resetPreview() }
-        version.onEdit { if (!syncingVersion) resetPreview() }
-        name.onEdit {
-            request().editedVersion(name.text)?.let {
+        description.onTextChange { updateForm() }
+        version.onTextChange { if (!syncingVersion) resetPreview() }
+        branchName.onTextChange {
+            request().editedVersion(branchName.text)?.let {
                 syncingVersion = true
                 version.text = it
                 syncingVersion = false
@@ -120,7 +151,12 @@ class BranchNameDialog(private val project: Project) : DialogWrapper(project) {
 
     override fun getPreferredFocusedComponent(): JComponent = description
 
-    override fun createActions(): Array<Action> = arrayOf(okAction, copy, create, cancelAction)
+    // 创建始终由用户显式点击，回车和生成快捷键都不能触发 Git 操作。
+    override fun createSouthPanel(): JComponent = JPanel(java.awt.FlowLayout(java.awt.FlowLayout.TRAILING, JBUI.scale(6), 0)).apply {
+        add(JButton(cancelAction))
+        create.isVisible = false
+        add(create)
+    }
 
     override fun createCenterPanel(): JComponent {
         val panel = JPanel(GridBagLayout())
@@ -140,46 +176,88 @@ class BranchNameDialog(private val project: Project) : DialogWrapper(project) {
             panel.add(field, c)
             c.gridy++
         }
-        row(JBLabel("当前仓库"), repository)
+        row(repositoryLabel, repository)
         row(JBLabel("创建自"), base)
-        row(JBLabel("分支类型"), type)
-        row(JBLabel("功能描述"), JBScrollPane(description))
-        row(numberLabel, numbers)
-        row(JBLabel("分支名称"), name)
+        row(descriptionLabel, descriptionPane)
+        row(JBLabel("分支类型"), JPanel(BorderLayout(JBUI.scale(12), 0)).apply {
+            add(type, BorderLayout.CENTER)
+            add(JPanel(BorderLayout(JBUI.scale(6), 0)).apply {
+                add(numberLabel, BorderLayout.WEST)
+                numberLabel.labelFor = version
+                version.columns = 10
+                add(numbers, BorderLayout.CENTER)
+            }, BorderLayout.EAST)
+        })
+        row(JBLabel(), JPanel(BorderLayout()).apply {
+            add(JButton(okAction).apply { isDefaultCapable = false }, BorderLayout.EAST)
+        })
+        row(resultLabel, resultRow)
         c.gridx = 0
         c.gridwidth = 2
         panel.add(JPanel(BorderLayout()).apply {
             add(status, BorderLayout.CENTER)
             add(setup, BorderLayout.EAST)
         }, c)
+        for (field in listOf(panel, description, version, branchName)) {
+            val scope = if (field === panel) JComponent.WHEN_ANCESTOR_OF_FOCUSED_COMPONENT else JComponent.WHEN_FOCUSED
+            for (modifier in listOf(InputEvent.CTRL_DOWN_MASK, InputEvent.META_DOWN_MASK)) {
+                field.getInputMap(scope).put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, modifier), "generateBranch")
+            }
+            field.actionMap.put("generateBranch", okAction)
+        }
         return panel
     }
 
     private fun loadRepositories() {
         start("正在查找 Git 仓库…", { operation ->
-            val known = GitRepositoryManager.getInstance(project).repositories.map { it.root.path }
+            val known = RepoLocator.roots(project)
             known.ifEmpty { project.basePath?.let { RepoLocator.discoverRoots(it, operation.indicator) }.orEmpty() }
         }) { roots ->
             if (roots.isEmpty()) {
                 Notify.warn(project, "没有找到 Git 仓库，请先打开一个 Git 项目。")
                 close(CANCEL_EXIT_CODE)
             } else {
-                repository.model = DefaultComboBoxModel(roots.sorted().toTypedArray())
-                repository.addActionListener { loadHead() }
+                val counts = roots.groupingBy { File(it).name }.eachCount()
+                val choices = roots.sorted().map { path ->
+                    val file = File(path)
+                    val label = when {
+                        file.name.isEmpty() -> path
+                        counts[file.name] == 1 -> file.name
+                        else -> "${file.parentFile.name}/${file.name}"
+                    }
+                    Repository(path, label)
+                }
+                repository.model = DefaultComboBoxModel(choices.toTypedArray())
+                if (preferredRoot != null) {
+                    choices.firstOrNull { FileUtil.pathsEqual(it.path, preferredRoot) }?.let {
+                        repository.selectedItem = it
+                    }
+                }
+                repositoryLabel.isVisible = choices.size > 1
+                repository.isVisible = choices.size > 1
+                repository.addItemListener { if (it.stateChange == ItemEvent.SELECTED) loadHead() }
                 loadHead()
+                pack()
             }
         }
     }
 
     private fun loadHead() {
+        picker?.dispose()
+        picker = null
         remote = null
         head = null
         resetPreview()
         val path = root
+        repository.toolTipText = path
         start("正在读取当前分支…", { BranchService(path, it.indicator).head() }) {
             head = it
+            picker = BranchPicker(path) { selected ->
+                remote = selected
+                updateForm()
+            }
             updateForm()
-            description.requestFocusInWindow()
+            (if (release) version else description).requestFocusInWindow()
         }
     }
 
@@ -188,8 +266,9 @@ class BranchNameDialog(private val project: Project) : DialogWrapper(project) {
     )
 
     private fun resetPreview() {
-        preview = false
-        name.text = ""
+        generated = null
+        branchName.text = ""
+        dateCode.text = localDateCode()
         updateForm()
     }
 
@@ -197,30 +276,38 @@ class BranchNameDialog(private val project: Project) : DialogWrapper(project) {
         val idle = task == null
         val ready = idle && head != null
         val request = request()
-        val error = if (preview) request.nameError(name.text) else null
+        val preview = generated != null
+        val error = if (preview) request.nameError(branchName.text) else null
         val valid = ready && preview && error == null && request.inputError() == null
         repository.isEnabled = idle && repository.itemCount > 1
-        base.text = remote?.fullName ?: head?.label ?: "—"
+        base.text = (remote?.fullName ?: head?.label ?: "—") + "  ▾"
         base.toolTipText = remote?.let { "${it.fullName} · ${it.commitId.take(10)}" } ?: head?.label
         base.isEnabled = ready
         type.isEnabled = ready
         description.isEnabled = ready && !release
         version.isEnabled = ready
-        name.isEnabled = ready && preview
+        branchName.isEnabled = ready && preview
         copy.isEnabled = valid
         create.isEnabled = valid && (remote != null || head?.commitId != null)
         setOKActionEnabled(ready)
-        setOKButtonText(when {
+        okAction.putValue(Action.NAME, when {
             release -> "生成发布分支名"
             preview -> "重新生成"
             else -> "AI 生成分支名称"
         })
-        setCancelButtonText(if (idle) "关闭" else "取消操作")
+        cancelAction.putValue(Action.NAME, if (idle) "取消" else "取消操作")
         setup.isVisible = false
         status.text = message ?: error ?: when {
+            preview && !release && request.description != generated?.description -> "功能描述已修改，可重新生成分支名称。"
             head != null && head?.commitId == null && remote == null -> "当前分支尚无提交，可复制名称或选择远端基准。"
             remote != null -> "当前分支 · ${head?.label}"
             else -> ""
+        }
+        if (resultRow.isVisible != preview) {
+            resultLabel.isVisible = preview
+            resultRow.isVisible = preview
+            create.isVisible = preview
+            pack()
         }
     }
 
@@ -232,23 +319,33 @@ class BranchNameDialog(private val project: Project) : DialogWrapper(project) {
             updateForm(it)
             return
         }
+        if (input.isRelease) {
+            showResult(input, input.releaseName())
+            return
+        }
         val path = root
         start("正在生成分支名称…", {
             GenerateBranchName.generate(deps, path, current.branch, input, it.indicator, it.token)
         }) { result ->
-            if (!input.isRelease && (result != null || name.text.isEmpty())) dateCode.text = input.number
-            preview = true
-            if (result != null) name.text = result
-            updateForm(if (result == null) "模型未返回规范的名称，请手动编辑或重新生成。" else null)
-            name.requestFocusInWindow()
+            showResult(input, result)
         }
+    }
+
+    private fun showResult(input: BranchRequest, result: String?) {
+        if (result != null || branchName.text.isEmpty()) {
+            generated = input
+            if (!input.isRelease) dateCode.text = input.number
+            if (result != null) branchName.text = result
+        }
+        updateForm(if (result == null) "模型未返回规范的名称，请手动编辑或重新生成。" else null)
+        branchName.requestFocusInWindow()
     }
 
     private fun createBranch() {
         if (task != null) return
         val path = root
         val input = request()
-        val target = name.text
+        val target = branchName.text
         val expected = head ?: return
         val selected = remote
         val from = selected?.fullName ?: expected.label
@@ -329,6 +426,7 @@ class BranchNameDialog(private val project: Project) : DialogWrapper(project) {
     }
 
     override fun dispose() {
+        picker?.dispose()
         task?.cancel()
         super.dispose()
     }

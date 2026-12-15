@@ -3,6 +3,7 @@ package com.commitwise.idea.services
 import com.commitwise.idea.infra.config.ProviderPresets
 import com.commitwise.idea.ui.Notify
 import com.commitwise.idea.ui.QuickSetupFlow
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.startup.StartupActivity
 
@@ -19,16 +20,17 @@ class CommitWiseStartupActivity : StartupActivity.DumbAware {
         settings.state.onboarded = true
 
         val raw = settings.toRawConfig()
-        val preset = ProviderPresets.of(raw.provider)
-        val apiKey = Secrets.resolve(raw.provider, raw.apiKeyEnv)
-        if (apiKey != null || !preset.requiresApiKey) {
-            return
-        }
-
-        Notify.infoWith(
-            project,
-            "CommitWise 还没配置模型。可以用「快速配置」一次完成：选服务商 → 填密钥 → 获取模型列表。",
-            "快速配置" to { QuickSetupFlow.run(project) },
-        )
+        if (!ProviderPresets.of(raw.provider).requiresApiKey) return
+        val app = ApplicationManager.getApplication()
+        app.executeOnPooledThread(Runnable {
+            if (Secrets.resolve(raw.provider, raw.baseUrl, raw.apiKeyEnv) != null) return@Runnable
+            app.invokeLater {
+                if (project.isDisposed || settings.toRawConfig() != raw) return@invokeLater
+                Notify.infoWith(
+                    project, "请选择模型并配置 API 密钥。",
+                    "快速配置" to { QuickSetupFlow.run(project) },
+                )
+            }
+        })
     }
 }

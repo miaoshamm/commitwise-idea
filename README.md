@@ -7,24 +7,22 @@ Use your own model to name Git branches, write commit messages and review code c
 
 **Official site: <https://commitwise.aikio.blog/>**
 
-> Ported 1:1 from the VSCode edition of CommitWise (originally CommitCraft).
-
 ## Highlights
 
 | Capability | What it does |
 |------------|--------------|
 | Generate a branch name | Turn a description and the current date into a short English branch name. Search across remotes, edit or copy the result, or create and switch to a local branch. |
-| Generate commit message | Reads the staged diff or the checkbox-selected files in IDEA's Commit dialog, then renders Conventional Commits / Angular / Gitmoji / plain-text via your own template. The existing draft is backed up before writing and can be restored. |
-| Code review | Five dimensions (defect / security / performance / maintainability / test); issues are anchored to exact added lines with file-level fallback. |
+| Generate commit message | Generate in the background from the files checked in Commit. Choose a template, stop the request or restore the previous draft from the toolbar. |
+| Code review | Review the same selection in the background. Track defects, security, performance, maintainability and test coverage by file and line. |
 | Editor markers | Review results show as squiggles on the exact line; `Alt+Enter` offers "Apply suggestion" and "Open report" Quick Fixes. |
 | Apply suggestion | Replace the line / insert below / cancel, preview before applying, undoable. |
-| Review report | Standalone report window + "Copy as Markdown"; tool window grouped by file with click-to-jump. |
+| Review report | Select an issue for details, double-click to navigate, preview a fix or export Markdown. Re-run the last review with its original repository and paths. |
 | Model providers | OpenAI-compatible (DeepSeek / Qwen / Moonshot / GLM / self-hosted gateway), Anthropic, Azure OpenAI, local Ollama. |
 | Model list | Auto-fetch `/models` (24h cache + refresh), merged with manual candidates, searchable picker. |
 | Context control | Per-file and total char budgets, glob exclusion, secret redaction before sending; oversized files dropped largest-first. |
 | History | Last 10 commit messages (ring buffer) with restore / copy / delete. |
-| Status bar | Shows current model and last review issue count; click to open the report or switch model. |
-| Settings | Six sections: model service / request params / commit / code review / context & privacy / custom templates. |
+| Status bar | See the active model, project task or last issue count. Click for the same shortcuts at any time, including cancellation while busy. |
+| Settings | Configure the model first. Expand commit, review, context and privacy, templates or advanced request parameters when needed. |
 
 ## Install
 
@@ -40,21 +38,20 @@ Screenshots, configuration examples and FAQ live on the official site <https://c
 
 ## Usage
 
-1. **Configure the model**: `Tools → CommitWise → 快速配置模型`, pick an endpoint (DeepSeek / OpenAI / Qwen / Moonshot / GLM / Ollama / Anthropic / Azure), confirm URL and model, enter the API key, test the connection.
-2. **Name a branch** with `Tools → CommitWise → 生成分支名称`. You can start with a clean working tree.
-3. **Generate a commit message** from the Commit dialog (`Ctrl+K`). Check the files to commit and click the CommitWise button in the commit-message toolbar. You can also use `Tools → CommitWise → 生成提交信息`.
-4. **Review code** with `Tools → CommitWise → 审查暂存区代码`. Results appear in the CommitWise tool window and as editor squiggles.
-5. **Apply a suggestion** from the tool window or press `Alt+Enter` on a marked line.
+1. Open **Tools → CommitWise → 快速配置模型** or **Settings → Tools → CommitWise**. Choose a provider, URL and model and supply a key if required. Refreshing the model list keeps a custom model. **测试连接** uses the form values. Save to make them active. PasswordSafe keys are scoped to a provider and endpoint. Existing keys stay associated with the previously saved endpoint.
+2. Open **Commit** and check the files you want to send. Generation and review operate on the selected files in one repository. If several repositories are checked, CommitWise uses the current file’s repository when it matches, or asks you to choose one. If the selection is unavailable, open Commit and check files before retrying. Selection is file-level, so a partially checked file can include other changes in that file.
+3. Click **生成提交信息** to use the default template or the adjacent arrow to choose another. Keep editing while the request runs. Use the stop button or the status bar menu to cancel. If the draft or checked files change, choose whether to apply or copy the result. Use **恢复原草稿** to undo a write.
+4. Click **审查勾选的变更**. The issue count updates without moving focus. Open **审查结果** from the status bar, select an issue for details or double-click to jump to code. Preview a suggestion before applying it, or use `Alt+Enter` on a marked line. Re-running keeps the previous result visible until the new review succeeds.
 
 Custom keybindings are available under `Settings → Keymap → CommitWise`.
 
 ### Name and create a branch
 
-Open **生成分支名称** from the Tools menu or Find Action. Choose the repository if the project contains several.
+Choose **AI 生成分支名称** from Git, the branch popup, Tools → CommitWise or Find Action. The repository selector appears only for projects with multiple repositories. No pending changes are required.
 
-1. **创建自** defaults to the current branch or detached commit. Open it to query the configured Git remotes. Type part of a name, a number or a remote such as `origin/`. Search ignores case and filters locally. Use **刷新** to reload without clearing the search, Enter to select, or Esc to keep the previous base.
+1. **创建自** defaults to the current branch or detached commit. The popup displays locally known remote branches while querying the servers, and reuses results in the same dialog. Type part of a name, a number or a remote such as `origin/`. Search ignores case and filters locally. Use **刷新** to reload without clearing the search, click or press Enter to select, or press Esc to keep the previous base.
 2. Leave the type on **自动识别** or choose `feat`, `fix`, `bugfix`, `hotfix`, `refactor`, `docs`, `test`, `chore` or `perf`. Enter a description. CommitWise inserts the local month and day (MMDD) at generation time. For example, “Fix the login captcha” can produce `fix/1212-login-captcha` on December 12 or `fix/0105-login-captcha` on January 5. Automatic mode uses `fix` for ordinary fixes.
-3. Select **AI 生成分支名称**. Edit the suggestion, regenerate it, or change the base without another model request. The name must keep the generated date, any explicitly selected type, and one to four lowercase English words separated by single hyphens. Each word starts with a letter and may contain digits.
+3. Press **Ctrl+Enter** (**Cmd+Enter** on macOS) to generate. Editing the description keeps the suggestion until you regenerate. Changing the base or selecting another ordinary prefix keeps the English text and uses no model request. The name must keep the generated date, any explicitly selected type, and one to four lowercase English words separated by single hyphens. Each word starts with a letter and may contain digits.
 4. **复制名称** copies the name without changing Git. **创建并切换** creates a new local branch at the selected commit and switches to it. This requires Git with `switch` support. Before the first local commit, you can still generate and copy names or choose a remote base.
 
 For a release, select **release** and enter `1.2.0` or `v1.2.0`. CommitWise builds `release/v1.2.0` locally without a date or model. Editing a valid release name updates the version field.
@@ -218,7 +215,7 @@ Feature-equivalent, different medium:
 
 ## Known limitations
 
-- Writing the generated message into the commit input box depends on the Commit tool window being available; if it isn't open, the message is copied to the clipboard with a prompt to open the window.
+- If CommitWise cannot locate the commit field after opening Commit, use the notification to copy the result. Clipboard contents change only on request.
 - Azure OpenAI does not expose a model-list endpoint; the deployment name must be entered manually.
 - Editor markers are scoped to the current review result; clearing the result removes the squiggles.
 

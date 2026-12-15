@@ -8,7 +8,6 @@ import com.commitwise.idea.infra.ai.AiError
 import com.commitwise.idea.infra.ai.ModelCache
 import com.commitwise.idea.infra.config.ConfigValidator
 import com.commitwise.idea.infra.config.ProviderId
-import com.commitwise.idea.infra.config.ProviderPresets
 import com.commitwise.idea.infra.config.ResolvedConfig
 import com.commitwise.idea.infra.git.DiffCollector
 import com.commitwise.idea.infra.git.GitError
@@ -20,7 +19,8 @@ import com.commitwise.idea.services.CommitHistoryService
 import com.commitwise.idea.services.CommitWiseSettings
 import com.commitwise.idea.services.ReviewStore
 import com.commitwise.idea.services.Secrets
-import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.progress.ProgressIndicator
+import com.intellij.openapi.progress.ProcessCanceledException
 import com.intellij.openapi.project.Project
 
 /** 一次生成/审查所需的前置数据 */
@@ -48,7 +48,6 @@ class AppDeps(val project: Project) {
     val history: CommitHistoryService get() = CommitHistoryService.getInstance()
     val models: ModelCache get() = ModelCache.getInstance()
     val review: ReviewStore get() = ReviewStore.getInstance(project)
-    val cancellation = CancellationController()
     val logger = CommitWiseLogger
 
     fun ideLanguage(): String = java.util.Locale.getDefault().language
@@ -56,84 +55,13 @@ class AppDeps(val project: Project) {
     /** 读取密钥并校验配置 */
     fun loadConfig(): Pair<ResolvedConfig?, com.commitwise.idea.infra.config.ValidationResult> {
         val raw = settings.toRawConfig()
-        val apiKey = Secrets.resolve(raw.provider, raw.apiKeyEnv)
+        val apiKey = Secrets.resolve(raw.provider, raw.baseUrl, raw.apiKeyEnv)
         val validation = ConfigValidator.validate(raw, ideLanguage(), apiKey)
         return validation.config to validation
     }
 
-    /**
-     * 轻量的配置就绪检查：不采集暂存区、不联网，只看保存的配置是否足以发起一次请求。
-     *
-     * 在进入进度对话框之前调用：未就绪时直接给出可点的引导按钮，
-     * 而不是先弹进度条、跑到调模型阶段才抛出一个让人摸不着头脑的运行时错误。
-     *
-     * 返回 null 表示就绪；返回 Fail 表示应中止并向用户提示。
-     */
-    fun isConfigReady(): PrepareResult.Fail? {
-        val state = settings.state
-        val providerId = ProviderId.of(state.provider)
-            ?: return PrepareResult.Fail(
-                "CommitWise 配置有误：未知的服务商类型 \"${state.provider}\"。",
-                listOf("打开设置"),
-            )
-        val preset = ProviderPresets.of(state.provider)
-
-        if (state.baseUrl.isBlank()) {
-            return PrepareResult.Fail(
-                "尚未填写接口地址。CommitWise 需要知道把请求发给谁。",
-                listOf("快速配置", "打开设置"),
-            )
-        }
-
-        // 校验器会把空 model 兜底成默认值（只算 warning），但兜底的模型名往往和用户实际地址不匹配，
-        // 调用时才会报「model not found」。这里按用户是否显式填过 model 来判断，更准确。
-        if (state.model.isBlank()) {
-            return PrepareResult.Fail(
-                "尚未选择模型。CommitWise 需要知道调用 ${preset.label} 的哪个模型（${preset.modelHint}）。",
-                listOf("快速配置", "选择模型"),
-            )
-        }
-
-        if (providerId != ProviderId.OLLAMA) {
-            val hasKey = Secrets.has(state.provider) || state.apiKeyEnv.isNotBlank()
-            if (!hasKey) {
-                return PrepareResult.Fail(
-                    "尚未设置 ${preset.label} 的 API 密钥，没有密钥无法调用模型。",
-                    listOf("快速配置", "仅设置密钥"),
-                )
-            }
-        }
-
-        return null
-    }
-
-    /**
-     * 两个用例共用的前置流程：采集要提交的变更 → 校验配置 → 过滤裁剪。
-     * 在后台线程调用（内部走 git 子进程 / IDEA 变更数据），不弹任何模态对话框。
-     *
-     * [event] 用于从提交对话框读取勾选的文件（对齐 IDEA 提交流程）；
-     * 为 null 时（从 Tools 菜单触发）回退到工作区全部未提交变更。
-     */
-    fun prepareStaged(repo: RepoHandle, event: AnActionEvent? = null): PrepareResult {
-        val snapshot = try {
-            DiffCollector.collectChanges(
-                project,
-                repo.root,
-                event,
-                settings.toRawConfig().commit.recentCommitCount,
-            )
-        } catch (e: GitUnavailableError) {
-            return PrepareResult.Fail(e.message ?: "git 不可用", error = e)
-        } catch (e: GitError) {
-            return PrepareResult.Fail(e.message ?: "git 执行失败", error = e)
-        } catch (e: Exception) {
-            return PrepareResult.Fail("采集变更失败：${e.message}", error = e)
-        }
-
-        if (snapshot.files.isEmpty()) {
-            return PrepareResult.Fail("没有要提交的变更。请在提交对话框中勾选要提交的文件（IDEA 不需要 git add），或先修改文件后再试。")
-        }
-
+    /** 界面线程只捕获选择，凭据读取、Git 与补丁处理均在后台。 */
+    fun prepareStaged(repo: RepoHandle, indicator: ProgressIndicator): PrepareResult {
         val (config, validation) = loadConfig()
         logger.debug("配置校验：${validation.errors.size} 错误，${validation.warnings.size} 警告")
 
@@ -144,6 +72,10 @@ class AppDeps(val project: Project) {
             )
         }
 
+        if (validation.modelDefaulted != null) {
+            return PrepareResult.Fail("请先选择模型。", listOf("快速配置", "选择模型"))
+        }
+
         if (config.apiKey.isNullOrEmpty() && config.provider != ProviderId.OLLAMA) {
             return PrepareResult.Fail(
                 "尚未设置 ${config.provider.label} 的 API 密钥。",
@@ -152,6 +84,22 @@ class AppDeps(val project: Project) {
         }
 
         validation.warnings.forEach { logger.warn(it) }
+
+        val snapshot = try {
+            DiffCollector.collectChanges(repo, config.commit.recentCommitCount, indicator)
+        } catch (e: ProcessCanceledException) {
+            throw e
+        } catch (e: GitUnavailableError) {
+            return PrepareResult.Fail(e.message ?: "git 不可用", error = e)
+        } catch (e: GitError) {
+            return PrepareResult.Fail(e.message ?: "git 执行失败", error = e)
+        } catch (e: Exception) {
+            return PrepareResult.Fail("采集变更失败：${e.message}", error = e)
+        }
+
+        if (snapshot.files.isEmpty()) {
+            return PrepareResult.Fail("所选文件已没有可分析的变更，请重新勾选。")
+        }
 
         val prepared = PrepareDiff.prepare(
             snapshot.files,

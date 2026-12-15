@@ -1,9 +1,11 @@
 package com.commitwise.idea.ui
 
 import com.commitwise.idea.domain.review.ReviewMarkdown
-import com.commitwise.idea.services.ReviewStore
+import com.commitwise.idea.services.StoredReview
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.util.Disposer
+import com.intellij.ui.components.JBLabel
 import com.intellij.ui.components.JBScrollPane
 import com.intellij.util.ui.JBUI
 import com.intellij.util.ui.UIUtil
@@ -27,28 +29,40 @@ class ReportDialog(private val project: Project) : DialogWrapper(project) {
     }
 
     override fun createCenterPanel(): JComponent {
-        val review = ReviewStore.getInstance(project).get()
-        val pane = JEditorPane("text/html", render(review?.toReport()))
+        val pane = JEditorPane("text/html", render(null))
         pane.isEditable = false
-        pane.caretPosition = 0
         val scroll = JBScrollPane(pane)
         scroll.preferredSize = Dimension(JBUI.scale(860), JBUI.scale(560))
 
         val copy = JButton("复制为 Markdown").apply {
-            addActionListener { ReviewCommands.copyMarkdown(project) }
+            addActionListener { ReviewCommands.copyMarkdown(project, this) }
         }
-        val reRun = JButton("重新审查").apply {
-            addActionListener {
-                close(0)
-                com.commitwise.idea.app.ReviewStaged.run(project)
+        val runButton = ReviewRunButton(project) { close(OK_EXIT_CODE) }
+        val status = JBLabel()
+        var displayed: StoredReview? = null
+        val subscription = ReviewCommands.observe(project) { review, running ->
+            runButton.updateState(review, running)
+            status.text = when {
+                !running -> ""
+                review == null -> "正在审查…"
+                else -> "正在审查，当前显示上次报告"
+            }
+            copy.isEnabled = review != null
+            if (displayed !== review) {
+                displayed = review
+                copy.text = "复制为 Markdown"
+                pane.text = render(review?.toReport())
+                pane.caretPosition = 0
             }
         }
+        Disposer.register(disposable, subscription)
 
         return JPanel(BorderLayout(0, JBUI.scale(8))).apply {
             add(scroll, BorderLayout.CENTER)
-            add(JPanel(BorderLayout()).apply {
+            add(JPanel(BorderLayout(JBUI.scale(8), 0)).apply {
                 add(copy, BorderLayout.WEST)
-                add(reRun, BorderLayout.EAST)
+                add(status, BorderLayout.CENTER)
+                add(runButton, BorderLayout.EAST)
             }, BorderLayout.SOUTH)
         }
     }
@@ -115,19 +129,18 @@ class ReportDialog(private val project: Project) : DialogWrapper(project) {
         for ((file, issues) in report.byFile) {
             sb.append("<div style='margin-top:12px;font-weight:bold'>").append(esc(file)).append("</div>")
             for (issue in issues) {
-                val loc = if (issue.line != null) "第 ${issue.line} 行" else "文件级"
                 sb.append("<div style='margin:8px 0 0 0'>")
                 sb.append("<span style='color:${severityColor(issue.severity)};font-weight:bold'>")
                     .append("[").append(issue.severity.label).append("]")
                     .append("[").append(issue.category.label).append("]</span> ")
                     .append("<b>").append(esc(issue.title)).append("</b>")
-                    .append("<span style='color:${muted()}'>（").append(loc).append("）</span>")
+                    .append("<span style='color:${muted()}'>（").append(issue.location).append("）</span>")
                 if (issue.detail.isNotBlank()) {
                     sb.append("<div style='margin:2px 0 0 0;color:${muted()};line-height:1.6'>")
                         .append(esc(issue.detail)).append("</div>")
                 }
                 if (!issue.suggestion.isNullOrBlank()) {
-                    sb.append("<pre style='background:#00000010;padding:8px;white-space:pre-wrap;font-family:monospace'>")
+                    sb.append("<pre style='padding:8px;font-family:monospace'>")
                         .append(esc(issue.suggestion)).append("</pre>")
                 }
                 sb.append("</div>")

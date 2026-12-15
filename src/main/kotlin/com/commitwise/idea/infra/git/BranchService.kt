@@ -42,13 +42,37 @@ class BranchService(private val root: String, private val indicator: ProgressInd
 
     fun remotes(): List<String> = git("remote").lineSequence().filter { it.isNotEmpty() }.sorted().toList()
 
+    private val branchOrder = compareBy<RemoteBranch>({
+        when (it.name) {
+            "main" -> 0
+            "master" -> 1
+            "develop" -> 2
+            else -> 3
+        }
+    }, { it.name })
+
+    /** 只读本地跟踪记录。远端名称也可能包含斜线，优先匹配最长的已配置名称。 */
+    fun trackingBranches(remotes: List<String>): Map<String, List<RemoteBranch>> {
+        if (remotes.isEmpty()) return emptyMap()
+        val names = remotes.sortedByDescending { it.length }
+        val output = git("for-each-ref", "--format=%(objectname)%09%(symref)%09%(refname)", "refs/remotes/")
+        return output.lineSequence().mapNotNull { line ->
+            indicator.checkCanceled()
+            // 中间字段为空才是直接引用，跳过 origin/HEAD 等符号引用。
+            val fullName = line.substringAfter("\t\trefs/remotes/", "")
+            val remote = names.firstOrNull { fullName.startsWith("$it/") } ?: return@mapNotNull null
+            val name = fullName.substring(remote.length + 1)
+            if (name.isEmpty() || name == "HEAD") null else RemoteBranch(remote, name, line.substringBefore('\t'))
+        }.groupBy { it.remote }.mapValues { (_, branches) -> branches.sortedWith(branchOrder) }
+    }
+
     fun branches(remote: String): List<RemoteBranch> {
         val output = git("ls-remote", "--refs", "--", remote, "refs/heads/*")
-        val priority = mapOf("main" to 0, "master" to 1, "develop" to 2)
         return output.lineSequence().mapNotNull { line ->
+            indicator.checkCanceled()
             val name = line.substringAfter("\trefs/heads/", "")
             if (name.isEmpty() || name == "HEAD") null else RemoteBranch(remote, name, line.substringBefore('\t'))
-        }.sortedWith(compareBy({ priority[it.name] ?: 3 }, { it.name })).toList()
+        }.sortedWith(branchOrder).toList()
     }
 
     private fun fetch(base: RemoteBranch): String {

@@ -31,6 +31,8 @@ data class StoredReview(
     val high: Int = 0,
     val medium: Int = 0,
     val low: Int = 0,
+    /** 旧报告没有勾选路径，重跑时需要重新选择。 */
+    val selectedPaths: List<String>? = null,
 ) {
     val total: Int get() = high + medium + low
 
@@ -70,6 +72,7 @@ data class StoredReview(
 @Service(Service.Level.PROJECT)
 class ReviewStore(private val project: Project) {
 
+    @Volatile
     private var current: StoredReview? = null
 
     /** 审查进行中：工具窗口与报告据此显示运行态、禁用重复触发 */

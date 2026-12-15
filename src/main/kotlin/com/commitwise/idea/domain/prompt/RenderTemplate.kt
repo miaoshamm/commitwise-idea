@@ -15,8 +15,8 @@ data class PromptTemplate(
 
 /** 模板中可用的变量，及其说明（用于设置提示与校验） */
 val TEMPLATE_VARIABLES: Map<String, String> = linkedMapOf(
-    "diff" to "暂存区补丁文本（已过滤、截断、脱敏）",
-    "stagedFiles" to "暂存文件清单，含增删行数与排除标记",
+    "diff" to "勾选文件的补丁文本（已按设置过滤、截断、脱敏）",
+    "stagedFiles" to "勾选文件清单，含增删行数与排除标记",
     "fileStats" to "文件数量与总增删行数",
     "repoName" to "仓库目录名",
     "branch" to "当前分支名",

@@ -34,6 +34,9 @@ class CommitWiseSettings : PersistentStateComponent<CommitWiseSettings.State> {
         var maxRetries: Int = 1
         var apiKeyEnv: String = ""
 
+        /** 升级前的凭据归属，保存新地址时仍保留原标识。空串仅表示尚未升级。 */
+        var legacyKeyEndpoint: String = ""
+
         // 提交信息
         var commitFormat: String = "conventional"
         var commitLanguage: String = "auto"
@@ -65,7 +68,8 @@ class CommitWiseSettings : PersistentStateComponent<CommitWiseSettings.State> {
         var onboarded: Boolean = false
     }
 
-    private var myState = State()
+    @Volatile
+    private var myState = State().apply { legacyKeyEndpoint = "none" }
 
     /** 供设置页在保存后广播刷新 */
     private val listeners = mutableListOf<() -> Unit>()
@@ -73,6 +77,10 @@ class CommitWiseSettings : PersistentStateComponent<CommitWiseSettings.State> {
     override fun getState(): State = myState
 
     override fun loadState(state: State) {
+        if (state.legacyKeyEndpoint.isEmpty()) {
+            state.legacyKeyEndpoint = if (state.baseUrl.isBlank()) "none"
+            else Secrets.endpointId(state.provider, state.baseUrl)
+        }
         myState = state
     }
 
@@ -89,50 +97,91 @@ class CommitWiseSettings : PersistentStateComponent<CommitWiseSettings.State> {
     }
 
     /** 转成校验层使用的原始配置 */
-    fun toRawConfig(): RawConfig = RawConfig(
-        provider = myState.provider,
-        baseUrl = myState.baseUrl,
-        model = myState.model,
-        autoFetchModels = myState.autoFetchModels,
-        availableModels = myState.availableModels.toList(),
-        temperature = myState.temperature,
-        maxTokens = myState.maxTokens,
-        requestTimeoutMs = myState.requestTimeoutMs,
-        maxRetries = myState.maxRetries,
-        apiKeyEnv = myState.apiKeyEnv,
-        commit = CommitSettings(
-            format = myState.commitFormat,
-            language = myState.commitLanguage,
-            templateId = myState.commitTemplateId,
-            maxSubjectLength = myState.maxSubjectLength,
-            includeBody = myState.includeBody,
-            recentCommitCount = myState.recentCommitCount,
-            confirmBeforeInsert = myState.confirmBeforeInsert,
-        ),
-        diff = DiffSettings(
-            maxTotalChars = myState.maxTotalChars,
-            maxFileChars = myState.maxFileChars,
-            excludeGlobs = myState.excludeGlobs,
-            redactSecrets = myState.redactSecrets,
-        ),
-        review = ReviewSettings(
-            templateId = myState.reviewTemplateId,
-            minSeverity = myState.minSeverity,
-            maxIssues = myState.maxIssues,
-            showDiagnostics = myState.showDiagnostics,
-        ),
-        customTemplates = customTemplates,
-    )
+    fun toRawConfig(): RawConfig = with(myState) {
+        RawConfig(
+            provider = this.provider,
+            baseUrl = this.baseUrl,
+            model = this.model,
+            autoFetchModels = this.autoFetchModels,
+            availableModels = this.availableModels.toList(),
+            temperature = this.temperature,
+            maxTokens = this.maxTokens,
+            requestTimeoutMs = this.requestTimeoutMs,
+            maxRetries = this.maxRetries,
+            apiKeyEnv = this.apiKeyEnv,
+            commit = CommitSettings(
+                format = this.commitFormat,
+                language = this.commitLanguage,
+                templateId = this.commitTemplateId,
+                maxSubjectLength = this.maxSubjectLength,
+                includeBody = this.includeBody,
+                recentCommitCount = this.recentCommitCount,
+                confirmBeforeInsert = this.confirmBeforeInsert,
+            ),
+            diff = DiffSettings(
+                maxTotalChars = this.maxTotalChars,
+                maxFileChars = this.maxFileChars,
+                excludeGlobs = this.excludeGlobs.toMutableList(),
+                redactSecrets = this.redactSecrets,
+            ),
+            review = ReviewSettings(
+                templateId = this.reviewTemplateId,
+                minSeverity = this.minSeverity,
+                maxIssues = this.maxIssues,
+                showDiagnostics = this.showDiagnostics,
+            ),
+            customTemplates = readCustomTemplates(customTemplatesJson),
+        )
+    }
+
+    /** 整体替换，后台读取时不会把旧密钥环境变量和新地址拼在一起。 */
+    internal fun saveConfig(raw: RawConfig) {
+        val previous = myState
+        myState = State().apply {
+            provider = raw.provider
+            baseUrl = raw.baseUrl
+            model = raw.model
+            apiKeyEnv = raw.apiKeyEnv
+            autoFetchModels = raw.autoFetchModels
+            availableModels = raw.availableModels.toMutableList()
+            temperature = raw.temperature
+            maxTokens = raw.maxTokens
+            requestTimeoutMs = raw.requestTimeoutMs
+            maxRetries = raw.maxRetries
+            commitFormat = raw.commit.format
+            commitLanguage = raw.commit.language
+            commitTemplateId = raw.commit.templateId
+            maxSubjectLength = raw.commit.maxSubjectLength
+            includeBody = raw.commit.includeBody
+            recentCommitCount = raw.commit.recentCommitCount
+            confirmBeforeInsert = raw.commit.confirmBeforeInsert
+            maxTotalChars = raw.diff.maxTotalChars
+            maxFileChars = raw.diff.maxFileChars
+            excludeGlobs = raw.diff.excludeGlobs.toMutableList()
+            redactSecrets = raw.diff.redactSecrets
+            reviewTemplateId = raw.review.templateId
+            minSeverity = raw.review.minSeverity
+            maxIssues = raw.review.maxIssues
+            showDiagnostics = raw.review.showDiagnostics
+            customTemplatesJson = if (raw.customTemplates == readCustomTemplates(previous.customTemplatesJson)) {
+                previous.customTemplatesJson
+            } else {
+                writeCustomTemplates(raw.customTemplates)
+            }
+            legacyKeyEndpoint = previous.legacyKeyEndpoint
+            onboarded = previous.onboarded
+        }
+        fireChanged()
+    }
 
     /** 自定义模板（从 State 里的 JSON 解析；写入时同步序列化） */
     var customTemplates: List<CustomTemplate>
-        get() = readCustomTemplates()
+        get() = readCustomTemplates(myState.customTemplatesJson)
         set(value) {
             myState.customTemplatesJson = writeCustomTemplates(value)
         }
 
-    private fun readCustomTemplates(): List<CustomTemplate> {
-        val json = myState.customTemplatesJson
+    private fun readCustomTemplates(json: String): List<CustomTemplate> {
         if (json.isBlank()) return emptyList()
         return try {
             val type = object : com.google.gson.reflect.TypeToken<List<CustomTemplate>>() {}.type

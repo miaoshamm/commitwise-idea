@@ -11,7 +11,7 @@ import com.intellij.openapi.components.Storage
 /** 超过这个时间认为是「旧数据」，下次选择模型时静默刷新一次 */
 const val CACHE_TTL_MS = 24 * 60 * 60 * 1000L
 
-private fun norm(url: String): String = url.trim().replace(Regex("/+$"), "").lowercase()
+private fun norm(url: String): String = url.trim().trimEnd('/')
 
 /**
  * 模型列表缓存。
@@ -30,7 +30,7 @@ class ModelCache : PersistentStateComponent<ModelCache.State> {
         var modelsJson: String = ""
     }
 
-    private var myState = State()
+    @Volatile private var myState = State()
     private val gson = Gson()
 
     override fun getState(): State = myState
@@ -39,11 +39,11 @@ class ModelCache : PersistentStateComponent<ModelCache.State> {
         myState = state
     }
 
-    private fun cachedModels(): List<ModelInfo> {
-        if (myState.modelsJson.isBlank()) return emptyList()
+    private fun cachedModels(state: State): List<ModelInfo> {
+        if (state.modelsJson.isBlank()) return emptyList()
         return try {
             val type = object : TypeToken<List<ModelInfo>>() {}.type
-            gson.fromJson<List<ModelInfo>>(myState.modelsJson, type) ?: emptyList()
+            gson.fromJson<List<ModelInfo>>(state.modelsJson, type) ?: emptyList()
         } catch (_: Exception) {
             emptyList()
         }
@@ -51,15 +51,17 @@ class ModelCache : PersistentStateComponent<ModelCache.State> {
 
     /** 命中缓存返回模型列表（不检查是否过期，过期由 needsRefresh 判断） */
     fun get(provider: String, baseUrl: String): List<ModelInfo>? {
-        if (myState.provider != provider || norm(myState.baseUrl) != norm(baseUrl)) return null
-        val models = cachedModels()
+        val state = myState
+        if (state.provider != provider || norm(state.baseUrl) != norm(baseUrl)) return null
+        val models = cachedModels(state)
         return models.ifEmpty { null }
     }
 
     /** 缓存是否需要在后台刷新 */
     fun needsRefresh(provider: String, baseUrl: String): Boolean {
-        if (myState.provider != provider || norm(myState.baseUrl) != norm(baseUrl)) return true
-        return System.currentTimeMillis() - myState.fetchedAt > CACHE_TTL_MS
+        val state = myState
+        if (state.provider != provider || norm(state.baseUrl) != norm(baseUrl)) return true
+        return System.currentTimeMillis() - state.fetchedAt > CACHE_TTL_MS
     }
 
     val fetchedAt: Long get() = myState.fetchedAt
@@ -70,10 +72,13 @@ class ModelCache : PersistentStateComponent<ModelCache.State> {
             return ModelCatalog.listModels(provider, baseUrl, apiKey, timeoutMs, token)
         }
         val models = ModelCatalog.listModels(provider, baseUrl, apiKey, timeoutMs, token)
-        myState.provider = provider
-        myState.baseUrl = baseUrl
-        myState.fetchedAt = System.currentTimeMillis()
-        myState.modelsJson = gson.toJson(models)
+        token.throwIfCancelled()
+        myState = State().also { entry ->
+            entry.provider = provider
+            entry.baseUrl = baseUrl
+            entry.fetchedAt = System.currentTimeMillis()
+            entry.modelsJson = gson.toJson(models)
+        }
         return models
     }
 

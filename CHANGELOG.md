@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-15
+
+### Changed
+- Generate commit messages and review checked files in cancellable background tasks. The Commit toolbar provides a template picker, stop action and draft recovery. Each project has its own task and review status.
+- Preserve edits made while waiting for a message. Apply or copy the suggestion explicitly when the draft or selection has changed.
+- Open branch naming from Git, the branch popup or Tools. Search local tracking records and live remote branches in one popup. Use Ctrl+Enter (Cmd+Enter on macOS) to generate and change a prefix without losing the description.
+- Open the same shortcut menu from the status bar at any time. Review results update without taking focus. Repeating a review keeps the previous report until a new one succeeds.
+- Share the model form between Quick Setup and Settings. Test unsaved values, refresh models without losing manual entries, and store credentials separately for each provider and endpoint.
+
 ## [0.6.0] - 2026-12-15
 
 ### Added
