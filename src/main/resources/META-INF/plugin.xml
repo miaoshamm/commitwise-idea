@@ -23,8 +23,9 @@ Docs, screenshots and configuration examples: <a href="https://commitwise.aikio.
 ]]></description>
 
     <change-notes><![CDATA[
-<b>0.7.0</b><br/>
+<b>0.7.1</b><br/>
 <ul>
+  <li>Support IntelliJ IDEA 2024.3 when reading the Commit panel selection and draft.</li>
   <li>Generate and review checked files in the background, cancel from the toolbar, and keep edits made while waiting.</li>
   <li>Search branch bases in a popup, keep your branch name when editing the description, and use the status bar menu to reach common actions.</li>
   <li>Test unsaved settings and keep credentials separate for each endpoint.</li>

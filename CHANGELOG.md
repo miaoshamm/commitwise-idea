@@ -6,7 +6,10 @@
 
 ## [Unreleased]
 
-## [0.7.0] - 2026-12-15
+## [0.7.1] - 2026-12-15
+
+### Fixed
+- Restore compatibility with IntelliJ IDEA 2024.3 when reading checked files and locating the commit message field. This release includes the workflow changes from the unreleased 0.7.0 build.
 
 ### Changed
 - Generate commit messages and review checked files in cancellable background tasks. The Commit toolbar provides a template picker, stop action and draft recovery. Each project has its own task and review status.
