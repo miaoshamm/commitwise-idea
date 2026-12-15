@@ -6,6 +6,15 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-15
+
+### Added
+- Generate an editable English branch name from a task description and a project summary with **Tools → CommitWise → 生成分支名称**. No pending changes are required.
+- Choose a prefix or use automatic classification. The plugin automatically adds the local month and day (MMDD), including leading zeros. Release names such as `release/v1.2.0` are generated offline.
+- Search and refresh branches across remotes, change the base without regenerating, copy the name or create and switch from the current commit or the freshly fetched remote branch.
+- Check for checkout changes and local branch collisions. Keep ignored files protected without force, automatic stashing, upstream setup or pushing.
+- Apply context exclusions and secret redaction settings to the branch summary. No file contents, diffs, history or remote branch data are sent to the model for branch naming.
+
 ## [0.5.2] - 2026-10-29
 
 ### Changed

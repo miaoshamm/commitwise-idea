@@ -4,6 +4,7 @@ import com.commitwise.idea.domain.diff.DiffFile
 import com.commitwise.idea.domain.diff.DiffParser
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.PlatformDataKeys
+import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.changes.Change
 
@@ -244,10 +245,13 @@ object DiffCollector {
     }
 
     /** 探测某目录是否在 git 仓库内，返回仓库根目录 */
-    fun findRepoRoot(dir: String): String? = try {
-        val out = GitRunner.exec(listOf("rev-parse", "--show-toplevel"), dir).stdout.trim().trimEnd('\r')
+    fun findRepoRoot(dir: String, indicator: ProgressIndicator? = null): String? = try {
+        val out = GitRunner.execCancellable(listOf("rev-parse", "--show-toplevel"), dir, indicator).stdout.trimEnd('\r', '\n')
         out.ifEmpty { null }
-    } catch (_: Exception) {
+    } catch (_: GitError) {
+        null
+    } catch (e: GitUnavailableError) {
+        if (indicator != null) throw e
         null
     }
 }

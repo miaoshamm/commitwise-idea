@@ -4,10 +4,11 @@
     <vendor url="https://commitwise.aikio.blog/">miaosha-ikio</vendor>
 
     <description><![CDATA[
-CommitWise reads the staged Git diff and writes a well-formed commit message with your own LLM, then reviews the change and marks issues on exact lines. Keys stay in the system credential store; nothing is ever committed automatically.
+Use your own LLM to name Git branches, write commit messages and review code changes in your JetBrains IDE. Keys stay in the system credential store. CommitWise never commits or pushes automatically.
 <br/><br/>
 <b>Highlights</b>
 <ul>
+  <li>Open Tools → CommitWise → 生成分支名称 to name a branch from a task description and the current local date, even on a clean working tree. Edit or copy the result, or create and switch from the current commit or a searchable remote branch.</li>
   <li>Generate Conventional Commits / Angular / Gitmoji / plain-text messages; the draft in the commit input box is backed up before writing and can be restored.</li>
   <li>Review staged code across five dimensions (defect / security / performance / maintainability / test); issues are anchored to exact added lines with file-level fallback.</li>
   <li>Editor squiggles plus Alt+Enter Quick Fix to apply a model suggestion (replace / insert below / cancel) with undo support.</li>
@@ -22,6 +23,12 @@ Docs, screenshots and configuration examples: <a href="https://commitwise.aikio.
 ]]></description>
 
     <change-notes><![CDATA[
+<b>0.6.0</b><br/>
+<ul>
+  <li>Generate a short English branch name from a description and project summary. The plugin adds the local month and day (MMDD) automatically. Choose a prefix or let the model classify the change.</li>
+  <li>Use a version number to generate release branches such as <code>release/v1.2.0</code> offline.</li>
+  <li>Search and refresh branches across Git remotes. Creating from a remote fetches its selected branch again and switches to a new local branch without configuring an upstream.</li>
+</ul>
 <b>0.5.0</b><br/>
 Initial release on JetBrains Marketplace.<br/>
 <ul>
@@ -91,6 +98,8 @@ Initial release on JetBrains Marketplace.<br/>
             <add-to-group group-id="ToolsMenu" anchor="last"/>
             <action id="CommitWise.Menu.GenerateCommit" class="com.commitwise.idea.actions.GenerateCommitAction"
                     text="生成提交信息" icon="/icons/generate.svg"/>
+            <action id="CommitWise.GenerateBranchName" class="com.commitwise.idea.actions.GenerateBranchNameAction"
+                    text="生成分支名称" description="根据需求生成分支名称，从当前提交或远端分支创建并切换"/>
             <action id="CommitWise.Menu.ReviewStaged" class="com.commitwise.idea.actions.ReviewStagedAction"
                     text="审查暂存区代码" icon="/icons/review.svg"/>
             <action id="CommitWise.ShowReviewWindow" class="com.commitwise.idea.actions.ShowReviewWindowAction"

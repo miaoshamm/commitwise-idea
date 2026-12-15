@@ -1,6 +1,6 @@
 # CommitWise for IntelliJ IDEA
 
-Read the Git changes you're about to commit, let your own LLM write a well-formed commit message, then review the code and mark issues on exact lines. Keys stay in the IDE PasswordSafe; nothing is ever committed automatically.
+Use your own model to name Git branches, write commit messages and review code changes in your JetBrains IDE. Keys stay in the IDE PasswordSafe. CommitWise never commits or pushes automatically.
 
 [![JetBrains Marketplace](https://img.shields.io/jetbrains/plugin/v/35543?label=marketplace)](https://plugins.jetbrains.com/plugin/35543-commitwise)
 [![Downloads](https://img.shields.io/jetbrains/plugin/d/35543)](https://plugins.jetbrains.com/plugin/35543-commitwise)
@@ -13,6 +13,7 @@ Read the Git changes you're about to commit, let your own LLM write a well-forme
 
 | Capability | What it does |
 |------------|--------------|
+| Generate a branch name | Turn a description and the current date into a short English branch name. Search across remotes, edit or copy the result, or create and switch to a local branch. |
 | Generate commit message | Reads the staged diff or the checkbox-selected files in IDEA's Commit dialog, then renders Conventional Commits / Angular / Gitmoji / plain-text via your own template. The existing draft is backed up before writing and can be restored. |
 | Code review | Five dimensions (defect / security / performance / maintainability / test); issues are anchored to exact added lines with file-level fallback. |
 | Editor markers | Review results show as squiggles on the exact line; `Alt+Enter` offers "Apply suggestion" and "Open report" Quick Fixes. |
@@ -40,11 +41,27 @@ Screenshots, configuration examples and FAQ live on the official site <https://c
 ## Usage
 
 1. **Configure the model**: `Tools → CommitWise → 快速配置模型`, pick an endpoint (DeepSeek / OpenAI / Qwen / Moonshot / GLM / Ollama / Anthropic / Azure), confirm URL and model, enter the API key, test the connection.
-2. **Generate a commit message**: open the Commit dialog (`Ctrl+K`), check the files to commit, click the CommitWise button in the commit-message toolbar. Or use `Tools → CommitWise → 生成提交信息`.
-3. **Review the staged code**: `Tools → CommitWise → 审查暂存区代码`. Results appear in the CommitWise tool window on the right and as editor squiggles.
-4. **Apply a suggestion**: pick an issue in the tool window and click "Apply", or press `Alt+Enter` on the marked line.
+2. **Name a branch** with `Tools → CommitWise → 生成分支名称`. You can start with a clean working tree.
+3. **Generate a commit message** from the Commit dialog (`Ctrl+K`). Check the files to commit and click the CommitWise button in the commit-message toolbar. You can also use `Tools → CommitWise → 生成提交信息`.
+4. **Review code** with `Tools → CommitWise → 审查暂存区代码`. Results appear in the CommitWise tool window and as editor squiggles.
+5. **Apply a suggestion** from the tool window or press `Alt+Enter` on a marked line.
 
 Custom keybindings are available under `Settings → Keymap → CommitWise`.
+
+### Name and create a branch
+
+Open **生成分支名称** from the Tools menu or Find Action. Choose the repository if the project contains several.
+
+1. **创建自** defaults to the current branch or detached commit. Open it to query the configured Git remotes. Type part of a name, a number or a remote such as `origin/`. Search ignores case and filters locally. Use **刷新** to reload without clearing the search, Enter to select, or Esc to keep the previous base.
+2. Leave the type on **自动识别** or choose `feat`, `fix`, `bugfix`, `hotfix`, `refactor`, `docs`, `test`, `chore` or `perf`. Enter a description. CommitWise inserts the local month and day (MMDD) at generation time. For example, “Fix the login captcha” can produce `fix/1212-login-captcha` on December 12 or `fix/0105-login-captcha` on January 5. Automatic mode uses `fix` for ordinary fixes.
+3. Select **AI 生成分支名称**. Edit the suggestion, regenerate it, or change the base without another model request. The name must keep the generated date, any explicitly selected type, and one to four lowercase English words separated by single hyphens. Each word starts with a letter and may contain digits.
+4. **复制名称** copies the name without changing Git. **创建并切换** creates a new local branch at the selected commit and switches to it. This requires Git with `switch` support. Before the first local commit, you can still generate and copy names or choose a remote base.
+
+For a release, select **release** and enter `1.2.0` or `v1.2.0`. CommitWise builds `release/v1.2.0` locally without a date or model. Editing a valid release name updates the version field.
+
+**What goes to the model?** Branch naming uses the description, type, repository name, current branch, technology hints and up to 20 module names inferred from tracked paths. It respects context exclusions and the redaction setting. The generated date, file contents, diffs, commit history, absolute paths, remote addresses, remote branch list and selected remote base stay out of this request.
+
+**What does Git change?** The picker uses your Git credentials. Creating from `origin/develop` fetches that branch again, updates its remote-tracking reference and starts the new branch at the fetched commit. Your local `develop` stays in place. If fetching fails, creation stops. CommitWise checks for name collisions and changes to the current checkout, protects ignored files during the switch and never forces a checkout, stashes changes, sets the base as upstream or pushes. If Git reports a conflict, resolve it and retry with the same form.
 
 ## Build
 
@@ -75,7 +92,7 @@ By default the build fetches the IntelliJ Platform distributable (~1 GB) from Je
 
 ### Test coverage
 
-`src/test/kotlin` covers every GUI-free code path; test names describe behavior:
+The existing unit tests in `src/test/kotlin` cover these areas.
 
 | Test class | Cases | Coverage |
 |------------|-------|----------|
@@ -174,15 +191,16 @@ Mirrors the VSCode edition layer by layer; the domain layer has zero IDE depende
 src/main/kotlin/com/commitwise/idea/
 ├── domain/                 # pure Kotlin, no IDEA deps
 │   ├── diff/               # parseDiff / renderFilePatch / glob / redact / budget
+│   ├── branch/             # branch types, local date formatting, release and name validation
 │   ├── commit/             # output cleanup, format validation, correction prompt
 │   ├── prompt/             # template rendering, six built-in templates, registry
 │   └── review/             # JSON-tolerant parse, diff alignment, Markdown report
 ├── infra/                  # talks to the outside world
 │   ├── ai/                 # four adapters (SSE / NDJSON incremental), retry, catalog, cache
-│   ├── git/                # git CLI wrapper, change collection, repo location
+│   ├── git/                # Git CLI wrapper, repository discovery, changes, remote lookup and branch creation
 │   ├── config/             # provider presets, config validation
 │   └── log/
-├── app/                    # use-case orchestration: generate commit, review staged
+├── app/                    # branch naming, commit generation, code review
 ├── ui/                     # settings, tool window, report, dialogs, status bar, apply suggestion
 ├── inspection/             # squiggles + Quick Fix
 ├── actions/                # actions (Tools menu + commit toolbar + editor popup)

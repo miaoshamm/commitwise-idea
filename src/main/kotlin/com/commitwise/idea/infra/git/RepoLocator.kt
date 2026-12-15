@@ -1,5 +1,6 @@
 package com.commitwise.idea.infra.git
 
+import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.Messages
 import java.io.File
@@ -48,14 +49,14 @@ object RepoLocator {
     }
 
     /** basePath 自身可能是仓库，也可能包含多个子仓库（少见）；两种都覆盖 */
-    private fun discoverRoots(base: String): List<String> {
-        val self = DiffCollector.findRepoRoot(base)
+    internal fun discoverRoots(base: String, indicator: ProgressIndicator? = null): List<String> {
+        val self = DiffCollector.findRepoRoot(base, indicator)
         if (self != null) return listOf(self)
 
         val children = File(base).listFiles()?.filter { it.isDirectory } ?: return emptyList()
         val roots = mutableListOf<String>()
         for (child in children) {
-            val root = DiffCollector.findRepoRoot(child.path) ?: continue
+            val root = DiffCollector.findRepoRoot(child.path, indicator) ?: continue
             if (!roots.contains(root)) roots.add(root)
         }
         return roots

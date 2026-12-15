@@ -5,6 +5,7 @@ import com.commitwise.idea.app.ReviewStaged
 import com.commitwise.idea.domain.prompt.TemplateRegistry
 import com.commitwise.idea.domain.prompt.TemplateType
 import com.commitwise.idea.services.CommitWiseSettings
+import com.commitwise.idea.ui.BranchNameDialog
 import com.commitwise.idea.ui.Notify
 import com.commitwise.idea.ui.ReportDialog
 import com.commitwise.idea.ui.ReviewCommands
@@ -17,6 +18,12 @@ class GenerateCommitAction : AnAction() {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         GenerateCommit.run(project, e)
+    }
+}
+
+class GenerateBranchNameAction : AnAction() {
+    override fun actionPerformed(e: AnActionEvent) {
+        e.project?.let { BranchNameDialog(it).show() }
     }
 }
 
