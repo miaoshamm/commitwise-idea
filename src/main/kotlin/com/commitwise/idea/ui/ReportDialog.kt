@@ -1,6 +1,7 @@
 package com.commitwise.idea.ui
 
 import com.commitwise.idea.domain.review.ReviewMarkdown
+import com.commitwise.idea.services.ReviewStore
 import com.commitwise.idea.services.StoredReview
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
