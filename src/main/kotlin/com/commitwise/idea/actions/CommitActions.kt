@@ -17,8 +17,8 @@ import com.commitwise.idea.infra.git.RepoLocator
 import com.commitwise.idea.ui.StatusHolder
 import com.intellij.openapi.actionSystem.ActionUpdateThread
 import com.intellij.openapi.actionSystem.DefaultActionGroup
-import com.intellij.openapi.actionSystem.PlatformDataKeys
 import com.intellij.openapi.ui.popup.JBPopupFactory
+import java.awt.event.MouseEvent
 
 abstract class SelectionAction(
     private val operation: StatusHolder.Operation,
@@ -74,7 +74,6 @@ class GenerateWithTemplateAction : AnAction() {
         val project = e.project ?: return
         val settings = CommitWiseSettings.getInstance()
         val group = DefaultActionGroup()
-        val anchor = e.getData(PlatformDataKeys.CONTEXT_COMPONENT)
         for (template in TemplateRegistry(settings.customTemplates).list(TemplateType.COMMIT)) {
             val label = if (template.id == settings.state.commitTemplateId) "${template.name}（默认）" else template.name
             group.add(object : AnAction(label) {
@@ -86,7 +85,13 @@ class GenerateWithTemplateAction : AnAction() {
         val popup = JBPopupFactory.getInstance().createActionGroupPopup(
             "选择本次提交模板", group, e.dataContext, JBPopupFactory.ActionSelectionAid.SPEEDSEARCH, false,
         )
-        if (anchor?.isShowing == true) popup.showUnderneathOf(anchor) else popup.showInFocusCenter()
+        // 工具栏的数据上下文指向提交面板，鼠标事件才指向实际点击的按钮。
+        val button = (e.inputEvent as? MouseEvent)?.component
+        if (button?.isShowing == true) {
+            popup.showUnderneathOf(button)
+        } else {
+            popup.showInBestPositionFor(e.dataContext)
+        }
     }
 }
 

@@ -23,6 +23,10 @@ Docs, screenshots and configuration examples: <a href="https://commitwise.aikio.
 ]]></description>
 
     <change-notes><![CDATA[
+<b>0.7.2</b><br/>
+<ul>
+  <li>The commit template menu opens below the clicked toolbar arrow. Keyboard shortcuts use the IDE's preferred popup position.</li>
+</ul>
 <b>0.7.1</b><br/>
 <ul>
   <li>Support IntelliJ IDEA 2024.3 when reading the Commit panel selection and draft.</li>

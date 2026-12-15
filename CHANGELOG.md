@@ -6,6 +6,11 @@
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-15
+
+### Fixed
+- Anchor the commit template menu to the clicked toolbar arrow. Keyboard shortcuts use the IDE's preferred popup position for the current context.
+
 ## [0.7.1] - 2026-12-15
 
 ### Fixed
