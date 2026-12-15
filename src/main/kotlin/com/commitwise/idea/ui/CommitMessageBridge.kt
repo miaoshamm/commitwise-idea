@@ -35,23 +35,29 @@ class CommitMessageBridge(private val project: Project) {
 
     private fun window() = ToolWindowManager.getInstance(project).getToolWindow(ToolWindowId.COMMIT)
 
-    private fun components(component: Component): Sequence<Component> = sequence {
-        yield(component)
-        if (component is Container) for (child in component.components) yieldAll(components(child))
+    // 直接遍历组件，避免依赖 IDEA 2024.3 未提供的 Kotlin 协程运行库方法。
+    private fun <T : Any> findComponent(component: Component, type: Class<T>): T? {
+        if (type.isInstance(component)) return type.cast(component)
+        if (component is Container) {
+            for (child in component.components) {
+                findComponent(child, type)?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun editor(event: AnActionEvent? = null, original: CommitDraft? = null): CommitDraft? {
         val control = event?.getData(VcsDataKeys.COMMIT_MESSAGE_CONTROL)
             ?: original?.control?.takeIf { (it as? Component)?.isShowing == true }
             ?: window()?.contentManager?.selectedContent?.component?.let { root ->
-                components(root).filterIsInstance<CommitMessageI>().firstOrNull()
+                findComponent(root, CommitMessageI::class.java)
             } ?: return null
         val component = control as? Component
         val document = event?.getData(VcsDataKeys.COMMIT_MESSAGE_DOCUMENT)
             ?: component?.let {
                 val context = DataManager.getInstance().getDataContext(it)
                 VcsDataKeys.COMMIT_MESSAGE_DOCUMENT.getData(context)
-                    ?: components(it).filterIsInstance<EditorTextField>().firstOrNull()?.document
+                    ?: findComponent(it, EditorTextField::class.java)?.document
             } ?: return null
         return CommitDraft(control, document, document.modificationStamp)
     }
@@ -61,10 +67,14 @@ class CommitMessageBridge(private val project: Project) {
         val component = draft?.control as? Component
         val context = component?.let { DataManager.getInstance().getDataContext(it) }
         val workflow = event?.getData(workflowKey) ?: context?.let { workflowKey.getData(it) }
-        val candidates = sequence<Any> {
-            if (workflow != null) yield(workflow)
-            yieldAll(generateSequence(event?.getData(PlatformDataKeys.CONTEXT_COMPONENT)) { it.parent })
-            yieldAll(generateSequence(component) { it.parent })
+        val candidates = linkedSetOf<Any>()
+        if (workflow != null) candidates.add(workflow)
+        for (start in listOf(event?.getData(PlatformDataKeys.CONTEXT_COMPONENT), component)) {
+            var current: Component? = start
+            while (current != null) {
+                candidates.add(current)
+                current = current.parent
+            }
         }
         for (panel in candidates) {
             val methods = panel.javaClass.methods
